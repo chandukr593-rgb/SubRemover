@@ -153,7 +153,8 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.045f; val padY = 0.022f
+        val padX = 0.026f
+        val padY = 0.012f
         val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
@@ -179,7 +180,7 @@ object SubtitleDetector {
             for (prev in result) {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if (vOv / minH > 0.35f && (curr[0] - prev[2]) in -0.05f..0.04f) {
+                if (vOv / minH > 0.65f && (curr[0] - prev[2]) in -0.02f..0.02f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -205,9 +206,15 @@ object SubtitleDetector {
         val expanded = MutableList(smoothed.size) { idx ->
             smoothed[idx].map { base ->
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
-                for (j in max(0, idx - 3)..min(smoothed.size - 1, idx + 3)) {
+                val baseH = (t - b).coerceAtLeast(0.001f)
+                val baseW = (r - l).coerceAtLeast(0.001f)
+                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
                     for (o in smoothed[j]) {
-                        if (min(t, o.top) - max(b, o.bottom) > 0f && min(r, o.right) - max(l, o.left) > -0.05f) {
+                        val vOv = min(t, o.top) - max(b, o.bottom)
+                        val hOv = min(r, o.right) - max(l, o.left)
+                        val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
+                        val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
+                        if (vOv / minH > 0.65f && hOv / minW > 0.30f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
