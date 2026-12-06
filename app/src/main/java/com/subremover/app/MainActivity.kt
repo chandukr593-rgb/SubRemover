@@ -26,8 +26,15 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.Effects
-import androidx.media3.transformer.*
+import androidx.media3.transformer.Composition as Media3Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import kotlinx.coroutines.*
 import java.io.File
 
@@ -276,13 +283,13 @@ private suspend fun exportVideoHighQuality(
         val transformer = Transformer.Builder(context)
             .setEncoderFactory(encoderFactory)
             .addListener(object : Transformer.Listener {
-                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                override fun onCompleted(composition: Media3Composition, exportResult: ExportResult) {
                     pollingJob?.cancel()
                     if (cont.isActive) cont.resumeWith(Result.success(Unit))
                 }
 
                 override fun onError(
-                    composition: Composition,
+                    composition: Media3Composition,
                     exportResult: ExportResult,
                     exportException: ExportException
                 ) {
