@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -32,6 +33,8 @@ class VideoProcessService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeJob: Job? = null
+    private var lastNotifMs = 0L
+    private var lastNotifPct = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -65,24 +68,29 @@ class VideoProcessService : Service() {
     }
 
     private suspend fun runPipeline(uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean) {
+        val pm = getSystemService(PowerManager::class.java)
+        val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SubRemover::WorkLock")
+        wakeLock.acquire(30 * 60 * 1000L)
         var tempOut: File? = null
         try {
+            lastNotifPct = -1
             _state.value = ProcessState(true, "1/2 Subtitles scan ho rahe hain...", 0, null)
             val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area) { pct ->
                 _state.value = _state.value.copy(progress = pct)
-                updateNotif("1/2 Subtitles scan ho rahe hain... ($pct%)", pct)
+                updateNotifThrottled("1/2 Subtitles scan ho rahe hain... ($pct%)", pct)
             }
             if (timeline.isEmpty()) {
                 _state.value = ProcessState(false, "Koi subtitle nahi mila!", 0, "Language ya Full Screen try karein.")
                 showDoneNotif("SubRemover • Koi Subtitle Nahi Mila", "Is video me subtitle detect nahi hua.")
                 return
             }
+            lastNotifPct = -1
             _state.value = ProcessState(true, "2/2 HD Video export ho raha hai...", 0, null)
-            updateNotif("2/2 HD Video ban raha hai... (0%)", 0)
+            updateNotifThrottled("2/2 HD Video ban raha hai... (0%)", 0)
             tempOut = File(cacheDir, "subremoved_${System.currentTimeMillis()}.mp4")
             exportHighQuality(applicationContext, uri, tempOut, timeline, seamless) { pct ->
                 _state.value = _state.value.copy(progress = pct)
-                updateNotif("2/2 HD Video ban raha hai... ($pct%)", pct)
+                updateNotifThrottled("2/2 HD Video ban raha hai... ($pct%)", pct)
             }
             val saved = saveToGallery(applicationContext, tempOut)
             _state.value = ProcessState(false, "Complete!", 100, if (saved != null) "Video Gallery me save ho gaya! (Movies/SubRemover)" else "Gallery save me dikkat aayi.")
@@ -95,6 +103,7 @@ class VideoProcessService : Service() {
             showDoneNotif("SubRemover • Error Aaya", msg)
         } finally {
             tempOut?.delete()
+            if (wakeLock.isHeld) runCatching { wakeLock.release() }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -109,8 +118,13 @@ class VideoProcessService : Service() {
         }
     }
 
-    private fun updateNotif(text: String, progress: Int) {
-        getSystemService(NotificationManager::class.java).notify(ID_PROG, buildProgNotif(text, progress))
+    private fun updateNotifThrottled(text: String, progress: Int) {
+        val now = System.currentTimeMillis()
+        if (progress != lastNotifPct && (now - lastNotifMs >= 500L || progress == 0 || progress == 100)) {
+            lastNotifMs = now
+            lastNotifPct = progress
+            getSystemService(NotificationManager::class.java).notify(ID_PROG, buildProgNotif(text, progress))
+        }
     }
 
     private fun buildProgNotif(text: String, progress: Int): Notification {
@@ -133,13 +147,9 @@ class VideoProcessService : Service() {
         val pi = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(this, CH_DONE)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle(title)
-            .setContentText(msg)
+            .setContentTitle(title).setContentText(msg)
             .setStyle(NotificationCompat.BigTextStyle().bigText(msg))
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(pi)
-            .build()
+            .setAutoCancel(true).setPriority(NotificationCompat.PRIORITY_HIGH).setContentIntent(pi).build()
         getSystemService(NotificationManager::class.java).notify(ID_DONE, n)
     }
 
@@ -153,9 +163,12 @@ class VideoProcessService : Service() {
     private suspend fun exportHighQuality(
         ctx: Context, inputUri: Uri, outFile: File, timeline: List<TimedBoxes>, seamless: Boolean, onProgress: (Int) -> Unit
     ) = withContext(Dispatchers.Main) {
-        val bitrate = (readBitrate(ctx, inputUri) * 1.2f).toInt().coerceIn(5_000_000, 50_000_000)
-        val encFactory = DefaultEncoderFactory.Builder(ctx).setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build()).build()
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri)).setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless)))).build()
+        val bitrate = (readBitrate(ctx, inputUri) * 1.2f).toInt().coerceIn(4_000_000, 18_000_000)
+        val encFactory = DefaultEncoderFactory.Builder(ctx)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+            .setEnableFallback(true).build()
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+            .setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless)))).build()
         suspendCancellableCoroutine<Unit> { cont ->
             var poll: Job? = null
             val transformer = Transformer.Builder(ctx).setEncoderFactory(encFactory).addListener(object : Transformer.Listener {
@@ -165,7 +178,7 @@ class VideoProcessService : Service() {
             transformer.start(item, outFile.absolutePath)
             val ph = ProgressHolder()
             poll = CoroutineScope(Dispatchers.Main).launch {
-                while (isActive) { if (transformer.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(ph.progress); delay(200L) }
+                while (isActive) { if (transformer.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(ph.progress); delay(250L) }
             }
             cont.invokeOnCancellation { poll?.cancel(); transformer.cancel() }
         }
@@ -173,7 +186,7 @@ class VideoProcessService : Service() {
 
     private fun readBitrate(ctx: Context, uri: Uri): Int {
         val r = MediaMetadataRetriever()
-        return try { r.setDataSource(ctx, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 10_000_000 } catch (_: Exception) { 10_000_000 } finally { runCatching { r.release() } }
+        return try { r.setDataSource(ctx, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 8_000_000 } catch (_: Exception) { 8_000_000 } finally { runCatching { r.release() } }
     }
 
     private suspend fun saveToGallery(ctx: Context, src: File): Uri? = withContext(Dispatchers.IO) {
