@@ -226,4 +226,12 @@ object SubtitleDetector {
         }
     }
 
-    private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCorout
+    private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { result ->
+            if (cont.isActive) cont.resume(result)
+        }
+        addOnFailureListener { e ->
+            if (cont.isActive) cont.resumeWithException(e)
+        }
+    }
+}
