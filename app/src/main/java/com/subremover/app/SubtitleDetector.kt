@@ -31,8 +31,8 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 65_000L
     private const val SAMPLE_STEP_MS = 65L
-    private const val PRE_ROLL_MS = 120L
-    private const val POST_ROLL_MS = 120L
+    private const val PRE_ROLL_MS = 250L
+    private const val POST_ROLL_MS = 180L
     private const val MAX_GAP_BRIDGE = 3
     private const val MAX_BOXES = 12
 
@@ -45,8 +45,14 @@ object SubtitleDetector {
         }
         try {
             val fastFrames = runCatching { scanFastWithMediaCodec(context, videoUri, recognizer, scanArea, onProgress) }.getOrNull()
-            val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames else scanFallbackRetriever(context, videoUri, recognizer, scanArea, onProgress)
-            buildSmoothedTimeline(rawFrames)
+            val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
+            else scanFallbackRetriever(context, videoUri, recognizer, scanArea, onProgress).toMutableList()
+
+            if (rawFrames.isEmpty()) return@withContext emptyList()
+            rawFrames.sortBy { it.first }
+            val baseMs = rawFrames.first().first
+            val normalized = rawFrames.map { max(0L, it.first - baseMs) to it.second }
+            buildSmoothedTimeline(normalized)
         } finally {
             recognizer.close()
         }
@@ -153,8 +159,8 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.026f
-        val padY = 0.012f
+        val padX = 0.028f
+        val padY = 0.014f
         val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
