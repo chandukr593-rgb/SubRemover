@@ -39,9 +39,9 @@ enum class SubtitleLanguage {
 
 object SubtitleDetector {
 
-    private const val SAMPLE_STEP_MS = 150L
-    private const val ROI_TOP_RATIO = 0.68f
-    private const val ROI_HEIGHT_RATIO = 0.32f
+    private const val SAMPLE_STEP_MS = 120L
+    private const val ROI_TOP_RATIO = 0.60f
+    private const val ROI_HEIGHT_RATIO = 0.40f
     private const val MAX_BOXES_PER_FRAME = 12
 
     suspend fun detectSubtitles(
@@ -112,7 +112,7 @@ object SubtitleDetector {
         val roiH = (fullH - roiTopPx).coerceAtLeast(1)
         val roiCrop = Bitmap.createBitmap(fullFrame, 0, roiTopPx, fullW, roiH)
 
-        val targetW = min(roiCrop.width, 960)
+        val targetW = min(roiCrop.width, 1280)
         val targetH = max(1, (roiCrop.height * (targetW.toFloat() / roiCrop.width)).toInt())
         val scaledRoi = if (targetW < roiCrop.width) {
             Bitmap.createScaledBitmap(roiCrop, targetW, targetH, true).also {
@@ -125,7 +125,7 @@ object SubtitleDetector {
         return try {
             val image = InputImage.fromBitmap(scaledRoi, 0)
             val result = recognizer.process(image).awaitResult()
-            extractTightGlBoxes(result, scaledRoi.width, scaledRoi.height)
+            extractLineGlBoxes(result, scaledRoi.width, scaledRoi.height)
         } catch (_: Exception) {
             emptyList()
         } finally {
@@ -133,33 +133,31 @@ object SubtitleDetector {
         }
     }
 
-    private fun extractTightGlBoxes(
+    private fun extractLineGlBoxes(
         text: Text,
         roiW: Int,
         roiH: Int
     ): List<GlBox> {
         if (roiW <= 0 || roiH <= 0) return emptyList()
 
-        val padX = 0.008f
-        val padY = 0.006f
+        val padX = 0.040f
+        val padY = 0.020f
         val normRects = mutableListOf<FloatArray>()
 
         for (block in text.textBlocks) {
             for (line in block.lines) {
-                for (element in line.elements) {
-                    val b = element.boundingBox ?: continue
-                    val l = (b.left.toFloat() / roiW - padX).coerceIn(0f, 1f)
-                    val r = (b.right.toFloat() / roiW + padX).coerceIn(0f, 1f)
-                    val t = (ROI_TOP_RATIO + (b.top.toFloat() / roiH) * ROI_HEIGHT_RATIO - padY).coerceIn(0f, 1f)
-                    val bt = (ROI_TOP_RATIO + (b.bottom.toFloat() / roiH) * ROI_HEIGHT_RATIO + padY).coerceIn(0f, 1f)
-                    if (r > l && bt > t) {
-                        normRects.add(floatArrayOf(l, t, r, bt))
-                    }
+                val b = line.boundingBox ?: continue
+                val l = (b.left.toFloat() / roiW - padX).coerceIn(0f, 1f)
+                val r = (b.right.toFloat() / roiW + padX).coerceIn(0f, 1f)
+                val t = (ROI_TOP_RATIO + (b.top.toFloat() / roiH) * ROI_HEIGHT_RATIO - padY).coerceIn(0f, 1f)
+                val bt = (ROI_TOP_RATIO + (b.bottom.toFloat() / roiH) * ROI_HEIGHT_RATIO + padY).coerceIn(0f, 1f)
+                if (r > l && bt > t) {
+                    normRects.add(floatArrayOf(l, t, r, bt))
                 }
             }
         }
 
-        val merged = mergeAdjacentWords(normRects)
+        val merged = mergeAdjacentRects(normRects)
         return merged.take(MAX_BOXES_PER_FRAME).map { rect ->
             GlBox(
                 left = rect[0],
@@ -170,7 +168,7 @@ object SubtitleDetector {
         }
     }
 
-    private fun mergeAdjacentWords(rects: List<FloatArray>): List<FloatArray> {
+    private fun mergeAdjacentRects(rects: List<FloatArray>): List<FloatArray> {
         if (rects.size <= 1) return rects
         val sorted = rects.sortedWith(compareBy({ it[1] }, { it[0] }))
         val result = mutableListOf<FloatArray>()
@@ -183,7 +181,7 @@ object SubtitleDetector {
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
                 val horizGap = curr[0] - prev[2]
 
-                if (verticalOverlap / minH > 0.45f && horizGap in -0.02f..0.015f) {
+                if (verticalOverlap / minH > 0.35f && horizGap in -0.05f..0.04f) {
                     prev[0] = min(prev[0], curr[0])
                     prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2])
@@ -211,9 +209,38 @@ object SubtitleDetector {
             }
         }
 
+        val expanded = MutableList(smoothed.size) { idx ->
+            val current = smoothed[idx]
+            if (current.isEmpty()) {
+                emptyList()
+            } else {
+                current.map { base ->
+                    var l = base.left
+                    var b = base.bottom
+                    var r = base.right
+                    var t = base.top
+                    val from = max(0, idx - 2)
+                    val to = min(smoothed.size - 1, idx + 2)
+                    for (j in from..to) {
+                        for (other in smoothed[j]) {
+                            val vOverlap = min(t, other.top) - max(b, other.bottom)
+                            val hOverlap = min(r, other.right) - max(l, other.left)
+                            if (vOverlap > 0f && hOverlap > -0.05f) {
+                                l = min(l, other.left)
+                                b = min(b, other.bottom)
+                                r = max(r, other.right)
+                                t = max(t, other.top)
+                            }
+                        }
+                    }
+                    GlBox(l, b, r, t)
+                }
+            }
+        }
+
         val halfStep = SAMPLE_STEP_MS / 2L
         return rawFrames.mapIndexedNotNull { idx, (timeMs, _) ->
-            val boxes = smoothed[idx]
+            val boxes = expanded[idx]
             if (boxes.isEmpty()) {
                 null
             } else {
