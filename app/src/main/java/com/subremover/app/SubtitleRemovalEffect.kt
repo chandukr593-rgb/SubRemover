@@ -142,7 +142,11 @@ class SubtitleRemovalEffect(
 
             varying vec2 vTexSamplingCoord;
 
-            // Detects exact subtitle letters + outline footprint so empty corners inside box stay sharp
+            float pixelGrain(vec2 uv) {
+                vec2 p = uv * uTexSize;
+                return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+            }
+
             float computeStrokeMask(vec2 uv, vec3 centerCol) {
                 vec2 px = 1.0 / uTexSize;
                 vec3 minC = centerCol;
@@ -164,7 +168,7 @@ class SubtitleRemovalEffect(
                 maxC = max(maxC, max(max(s5, s6), max(s7, s8)));
 
                 float span = length(maxC - minC);
-                return smoothstep(0.10, 0.24, span);
+                return smoothstep(0.14, 0.30, span);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -183,58 +187,67 @@ class SubtitleRemovalEffect(
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                float marginY = px.y * 8.0;
-                float marginX = px.x * 8.0;
-
-                float rx = clamp((uv.x - box.x) / max(box.z - box.x, 0.0001), 0.0, 1.0);
-                float ry = clamp((uv.y - box.y) / max(box.w - box.y, 0.0001), 0.0, 1.0);
+                float marginY = px.y * 10.0;
+                float marginX = px.x * 10.0;
 
                 float topY = min(1.0, box.w + marginY);
                 float botY = max(0.0, box.y - marginY);
                 float leftX = max(0.0, box.x - marginX);
                 float rightX = min(1.0, box.z + marginX);
 
+                // Wide 5-tap averages along each outer edge to prevent vertical barcode streaks
                 vec3 topAvg = (
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 32.0, topY), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 16.0, topY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 5.0,  topY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 5.0,  topY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, topY), 0.0, 1.0)).rgb
-                ) * 0.25;
+                    texture2D(uTexSampler, clamp(vec2(uv.x,               topY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, topY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 32.0, topY), 0.0, 1.0)).rgb
+                ) * 0.20;
 
                 vec3 botAvg = (
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 32.0, botY), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 16.0, botY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 5.0,  botY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 5.0,  botY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, botY), 0.0, 1.0)).rgb
-                ) * 0.25;
+                    texture2D(uTexSampler, clamp(vec2(uv.x,               botY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, botY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 32.0, botY), 0.0, 1.0)).rgb
+                ) * 0.20;
 
                 vec3 leftAvg = (
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
-                ) / 3.0;
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 16.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 8.0),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y),               0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 8.0),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 16.0), 0.0, 1.0)).rgb
+                ) * 0.20;
 
                 vec3 rightAvg = (
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
-                ) / 3.0;
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 16.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 8.0),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y),               0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 8.0),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 16.0), 0.0, 1.0)).rgb
+                ) * 0.20;
 
-                vec3 vFill = mix(botAvg, topAvg, smoothstep(0.0, 1.0, ry));
-                vec3 hFill = mix(leftAvg, rightAvg, smoothstep(0.0, 1.0, rx));
+                // True 4-sided pixel-distance diffusion (no vertical wall or box edges)
+                float dxL = max(uv.x - box.x, 0.0) * uTexSize.x;
+                float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
+                float dyB = max(uv.y - box.y, 0.0) * uTexSize.y;
+                float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
 
-                float edgeY = min(ry, 1.0 - ry);
-                float edgeX = min(rx, 1.0 - rx);
-                float hWeight = clamp(edgeY / max(edgeX + edgeY, 0.0001), 0.0, 0.35);
+                float wL = 1.0 / (dxL * dxL + 25.0);
+                float wR = 1.0 / (dxR * dxR + 25.0);
+                float wB = 1.0 / (dyB * dyB + 25.0);
+                float wT = 1.0 / (dyT * dyT + 25.0);
 
-                return mix(vFill, hFill, hWeight);
+                vec3 diffused = (leftAvg * wL + rightAvg * wR + botAvg * wB + topAvg * wT) / (wL + wR + wB + wT);
+                return clamp(diffused + pixelGrain(uv) * 0.016, 0.0, 1.0);
             }
 
             vec3 processBox(vec2 uv, vec4 box, vec3 currentColor, vec3 origColor) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) {
                     return currentColor;
                 }
-                vec2 feather = 8.0 / uTexSize;
+                vec2 feather = 16.0 / uTexSize;
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) *
                            (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) *
