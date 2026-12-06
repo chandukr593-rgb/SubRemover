@@ -2,12 +2,16 @@ package com.subremover.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,7 +49,7 @@ fun SubRemoverScreen() {
     var seamlessMode by remember { mutableStateOf(true) }
 
     val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             VideoProcessService.startProcessing(
@@ -58,10 +62,16 @@ fun SubRemoverScreen() {
         }
     }
 
+    fun launchFastPicker() {
+        videoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+        )
+    }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        videoPicker.launch("video/*")
+        launchFastPicker()
     }
 
     Column(
@@ -71,13 +81,9 @@ fun SubRemoverScreen() {
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "SubRemover",
-            fontSize = 26.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "100% Free & Offline • Background Processing",
+            text = "100% Free & Offline • Fast Background Processing",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -131,16 +137,10 @@ fun SubRemoverScreen() {
         Button(
             onClick = {
                 val needed = requiredPermissions(context)
-                if (needed.isEmpty()) {
-                    videoPicker.launch("video/*")
-                } else {
-                    permissionLauncher.launch(needed)
-                }
+                if (needed.isEmpty()) launchFastPicker() else permissionLauncher.launch(needed)
             },
             enabled = !processState.isProcessing,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
+            modifier = Modifier.fillMaxWidth().height(54.dp)
         ) {
             Text(
                 if (processState.isProcessing) "Background me chal raha hai..."
@@ -151,12 +151,8 @@ fun SubRemoverScreen() {
         if (processState.isProcessing) {
             Button(
                 onClick = { VideoProcessService.cancelProcessing(context) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.error
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 Text("Cancel Processing")
             }
@@ -169,10 +165,7 @@ fun SubRemoverScreen() {
                     progress = { processState.progress / 100f },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         text = if (processState.isProcessing) "Back karne par bhi chalta rahega" else "",
                         style = MaterialTheme.typography.bodySmall,
@@ -185,9 +178,7 @@ fun SubRemoverScreen() {
 
         if (processState.statusMessage != null) {
             Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer
-                ),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -197,31 +188,36 @@ fun SubRemoverScreen() {
                 )
             }
         }
+
+        TextButton(
+            onClick = {
+                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                }
+                context.startActivity(intent)
+            },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text("Background Speed Boost: Battery -> Unrestricted karein")
+        }
     }
 }
 
 private fun requiredPermissions(context: Context): Array<String> {
     val perms = mutableListOf<String>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.READ_MEDIA_VIDEO)
         }
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
         }
     } else {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
         ) {
             perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
