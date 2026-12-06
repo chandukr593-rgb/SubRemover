@@ -136,61 +136,73 @@ class SubtitleRemovalEffect(
             varying vec2 vTexSamplingCoord;
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 3.0 / uTexSize;
-                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 2.0, px.y * 2.0), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 2.0, px.y * 2.0), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 2.0, -px.y * 2.0), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 2.0, -px.y * 2.0), 0.0, 1.0)).rgb * 0.08;
+                vec2 px = 8.0 / uTexSize;
+                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.16;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.11;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.11;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.11;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.11;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.10;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.10;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.10;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.10;
                 return sum;
             }
 
-            vec3 sampleSeamlessFill(vec2 uv, vec4 box, vec3 origColor) {
+            vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                float marginY = px.y * 4.0;
-                float marginX = px.x * 4.0;
+                float marginY = px.y * 8.0;
+                float marginX = px.x * 8.0;
 
                 float rx = clamp((uv.x - box.x) / max(box.z - box.x, 0.0001), 0.0, 1.0);
                 float ry = clamp((uv.y - box.y) / max(box.w - box.y, 0.0001), 0.0, 1.0);
 
+                float topY = min(1.0, box.w + marginY);
+                float botY = max(0.0, box.y - marginY);
+                float leftX = max(0.0, box.x - marginX);
+                float rightX = min(1.0, box.z + marginX);
+
                 vec3 topAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 2.0, box.w + marginY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x, box.w + marginY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 2.0, box.w + marginY), 0.0, 1.0)).rgb
-                ) / 3.0;
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 16.0, topY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 5.0,  topY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 5.0,  topY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, topY), 0.0, 1.0)).rgb
+                ) * 0.25;
 
                 vec3 botAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 2.0, box.y - marginY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x, box.y - marginY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 2.0, box.y - marginY), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 16.0, botY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 5.0,  botY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 5.0,  botY), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 16.0, botY), 0.0, 1.0)).rgb
+                ) * 0.25;
+
+                vec3 leftAvg = (
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
                 ) / 3.0;
 
-                vec3 leftCol = texture2D(uTexSampler, clamp(vec2(box.x - marginX, uv.y), 0.0, 1.0)).rgb;
-                vec3 rightCol = texture2D(uTexSampler, clamp(vec2(box.z + marginX, uv.y), 0.0, 1.0)).rgb;
+                vec3 rightAvg = (
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
+                ) / 3.0;
 
-                vec3 vFill = mix(botAvg, topAvg, ry);
-                vec3 hFill = mix(leftCol, rightCol, rx);
+                vec3 vFill = mix(botAvg, topAvg, smoothstep(0.0, 1.0, ry));
+                vec3 hFill = mix(leftAvg, rightAvg, smoothstep(0.0, 1.0, rx));
 
                 float edgeY = min(ry, 1.0 - ry);
                 float edgeX = min(rx, 1.0 - rx);
                 float hWeight = clamp(edgeY / max(edgeX + edgeY, 0.0001), 0.0, 0.35);
-                vec3 bgEstimate = mix(vFill, hFill, hWeight);
 
-                float contrast = length(origColor - bgEstimate);
-                float textMask = smoothstep(0.05, 0.20, contrast);
-                vec3 softInner = mix(origColor, bgEstimate, 0.45);
-                return mix(softInner, bgEstimate, textMask);
+                return mix(vFill, hFill, hWeight);
             }
 
-            vec3 processBox(vec2 uv, vec4 box, vec3 currentColor, vec3 origColor) {
+            vec3 processBox(vec2 uv, vec4 box, vec3 currentColor) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) {
                     return currentColor;
                 }
-                vec2 feather = 5.0 / uTexSize;
+                vec2 feather = 10.0 / uTexSize;
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) *
                            (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) *
@@ -199,7 +211,7 @@ class SubtitleRemovalEffect(
                 if (mask <= 0.001) return currentColor;
 
                 vec3 replaced = (uSeamless == 1)
-                    ? sampleSeamlessFill(uv, box, origColor)
+                    ? sampleSeamlessFill(uv, box)
                     : sampleSoftBlur(uv);
 
                 return mix(currentColor, replaced, mask);
@@ -209,18 +221,18 @@ class SubtitleRemovalEffect(
                 vec4 orig = texture2D(uTexSampler, vTexSamplingCoord);
                 vec3 color = orig.rgb;
 
-                if (uBoxCount > 0)  color = processBox(vTexSamplingCoord, uBox0,  color, orig.rgb);
-                if (uBoxCount > 1)  color = processBox(vTexSamplingCoord, uBox1,  color, orig.rgb);
-                if (uBoxCount > 2)  color = processBox(vTexSamplingCoord, uBox2,  color, orig.rgb);
-                if (uBoxCount > 3)  color = processBox(vTexSamplingCoord, uBox3,  color, orig.rgb);
-                if (uBoxCount > 4)  color = processBox(vTexSamplingCoord, uBox4,  color, orig.rgb);
-                if (uBoxCount > 5)  color = processBox(vTexSamplingCoord, uBox5,  color, orig.rgb);
-                if (uBoxCount > 6)  color = processBox(vTexSamplingCoord, uBox6,  color, orig.rgb);
-                if (uBoxCount > 7)  color = processBox(vTexSamplingCoord, uBox7,  color, orig.rgb);
-                if (uBoxCount > 8)  color = processBox(vTexSamplingCoord, uBox8,  color, orig.rgb);
-                if (uBoxCount > 9)  color = processBox(vTexSamplingCoord, uBox9,  color, orig.rgb);
-                if (uBoxCount > 10) color = processBox(vTexSamplingCoord, uBox10, color, orig.rgb);
-                if (uBoxCount > 11) color = processBox(vTexSamplingCoord, uBox11, color, orig.rgb);
+                if (uBoxCount > 0)  color = processBox(vTexSamplingCoord, uBox0,  color);
+                if (uBoxCount > 1)  color = processBox(vTexSamplingCoord, uBox1,  color);
+                if (uBoxCount > 2)  color = processBox(vTexSamplingCoord, uBox2,  color);
+                if (uBoxCount > 3)  color = processBox(vTexSamplingCoord, uBox3,  color);
+                if (uBoxCount > 4)  color = processBox(vTexSamplingCoord, uBox4,  color);
+                if (uBoxCount > 5)  color = processBox(vTexSamplingCoord, uBox5,  color);
+                if (uBoxCount > 6)  color = processBox(vTexSamplingCoord, uBox6,  color);
+                if (uBoxCount > 7)  color = processBox(vTexSamplingCoord, uBox7,  color);
+                if (uBoxCount > 8)  color = processBox(vTexSamplingCoord, uBox8,  color);
+                if (uBoxCount > 9)  color = processBox(vTexSamplingCoord, uBox9,  color);
+                if (uBoxCount > 10) color = processBox(vTexSamplingCoord, uBox10, color);
+                if (uBoxCount > 11) color = processBox(vTexSamplingCoord, uBox11, color);
 
                 gl_FragColor = vec4(color, orig.a);
             }
