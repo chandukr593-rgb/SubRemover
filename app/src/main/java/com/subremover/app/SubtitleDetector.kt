@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -12,8 +13,10 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.max
@@ -37,23 +40,33 @@ enum class SubtitleLanguage {
     HINDI
 }
 
+enum class ScanArea {
+    BOTTOM_HALF,
+    FULL_SCREEN
+}
+
 object SubtitleDetector {
 
-    private const val SAMPLE_STEP_MS = 120L
-    private const val ROI_TOP_RATIO = 0.60f
-    private const val ROI_HEIGHT_RATIO = 0.40f
+    private const val SAMPLE_STEP_MS = 65L
+    private const val PRE_ROLL_MS = 120L
+    private const val POST_ROLL_MS = 120L
+    private const val MAX_GAP_BRIDGE_FRAMES = 3
     private const val MAX_BOXES_PER_FRAME = 12
 
     suspend fun detectSubtitles(
         context: Context,
         videoUri: Uri,
         language: SubtitleLanguage,
+        scanArea: ScanArea,
         onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
         val recognizer: TextRecognizer = when (language) {
             SubtitleLanguage.ENGLISH -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
         }
+
+        val roiTopRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
+        val roiHeightRatio = 1.0f - roiTopRatio
 
         val retriever = MediaMetadataRetriever()
         val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
@@ -70,13 +83,24 @@ object SubtitleDetector {
             var tMs = 0L
 
             while (tMs <= durationMs) {
-                val frame = retriever.getFrameAtTime(
-                    tMs * 1000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST
-                )
+                coroutineContext.ensureActive()
+
+                val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        tMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST,
+                        1280,
+                        1280
+                    )
+                } else {
+                    retriever.getFrameAtTime(
+                        tMs * 1000L,
+                        MediaMetadataRetriever.OPTION_CLOSEST
+                    )
+                }
 
                 val boxes = if (frame != null) {
-                    val detected = detectOnBottomRoi(frame, recognizer)
+                    val detected = detectOnRoi(frame, recognizer, roiTopRatio, roiHeightRatio)
                     frame.recycle()
                     detected
                 } else {
@@ -100,48 +124,49 @@ object SubtitleDetector {
         buildSmoothedTimeline(rawFrames)
     }
 
-    private suspend fun detectOnBottomRoi(
+    private suspend fun detectOnRoi(
         fullFrame: Bitmap,
-        recognizer: TextRecognizer
+        recognizer: TextRecognizer,
+        roiTopRatio: Float,
+        roiHeightRatio: Float
     ): List<GlBox> {
         val fullW = fullFrame.width
         val fullH = fullFrame.height
         if (fullW <= 0 || fullH <= 0) return emptyList()
 
-        val roiTopPx = (fullH * ROI_TOP_RATIO).toInt().coerceIn(0, fullH - 1)
-        val roiH = (fullH - roiTopPx).coerceAtLeast(1)
-        val roiCrop = Bitmap.createBitmap(fullFrame, 0, roiTopPx, fullW, roiH)
-
-        val targetW = min(roiCrop.width, 1280)
-        val targetH = max(1, (roiCrop.height * (targetW.toFloat() / roiCrop.width)).toInt())
-        val scaledRoi = if (targetW < roiCrop.width) {
-            Bitmap.createScaledBitmap(roiCrop, targetW, targetH, true).also {
-                roiCrop.recycle()
-            }
+        val roiBitmap = if (roiTopRatio > 0f) {
+            val roiTopPx = (fullH * roiTopRatio).toInt().coerceIn(0, fullH - 1)
+            val roiH = (fullH - roiTopPx).coerceAtLeast(1)
+            Bitmap.createBitmap(fullFrame, 0, roiTopPx, fullW, roiH)
         } else {
-            roiCrop
+            fullFrame
         }
 
         return try {
-            val image = InputImage.fromBitmap(scaledRoi, 0)
+            val image = InputImage.fromBitmap(roiBitmap, 0)
             val result = recognizer.process(image).awaitResult()
-            extractLineGlBoxes(result, scaledRoi.width, scaledRoi.height)
+            extractLineGlBoxes(result, roiBitmap.width, roiBitmap.height, roiTopRatio, roiHeightRatio)
         } catch (_: Exception) {
             emptyList()
         } finally {
-            scaledRoi.recycle()
+            if (roiBitmap !== fullFrame) {
+                roiBitmap.recycle()
+            }
         }
     }
 
     private fun extractLineGlBoxes(
         text: Text,
         roiW: Int,
-        roiH: Int
+        roiH: Int,
+        roiTopRatio: Float,
+        roiHeightRatio: Float
     ): List<GlBox> {
         if (roiW <= 0 || roiH <= 0) return emptyList()
 
-        val padX = 0.040f
-        val padY = 0.020f
+        // Generous safety bounds; shader hugs only actual text strokes inside
+        val padX = 0.045f
+        val padY = 0.022f
         val normRects = mutableListOf<FloatArray>()
 
         for (block in text.textBlocks) {
@@ -149,8 +174,8 @@ object SubtitleDetector {
                 val b = line.boundingBox ?: continue
                 val l = (b.left.toFloat() / roiW - padX).coerceIn(0f, 1f)
                 val r = (b.right.toFloat() / roiW + padX).coerceIn(0f, 1f)
-                val t = (ROI_TOP_RATIO + (b.top.toFloat() / roiH) * ROI_HEIGHT_RATIO - padY).coerceIn(0f, 1f)
-                val bt = (ROI_TOP_RATIO + (b.bottom.toFloat() / roiH) * ROI_HEIGHT_RATIO + padY).coerceIn(0f, 1f)
+                val t = (roiTopRatio + (b.top.toFloat() / roiH) * roiHeightRatio - padY).coerceIn(0f, 1f)
+                val bt = (roiTopRatio + (b.bottom.toFloat() / roiH) * roiHeightRatio + padY).coerceIn(0f, 1f)
                 if (r > l && bt > t) {
                     normRects.add(floatArrayOf(l, t, r, bt))
                 }
@@ -203,12 +228,25 @@ object SubtitleDetector {
         if (rawFrames.isEmpty()) return emptyList()
 
         val smoothed = rawFrames.map { it.second }.toMutableList()
-        for (i in 1 until smoothed.size - 1) {
-            if (smoothed[i].isEmpty() && smoothed[i - 1].isNotEmpty() && smoothed[i + 1].isNotEmpty()) {
-                smoothed[i] = smoothed[i - 1]
+
+        // Bridge short OCR gaps up to MAX_GAP_BRIDGE_FRAMES
+        var i = 0
+        while (i < smoothed.size) {
+            if (smoothed[i].isNotEmpty()) {
+                var gapEnd = i + 1
+                while (gapEnd < smoothed.size && smoothed[gapEnd].isEmpty() && (gapEnd - i) <= MAX_GAP_BRIDGE_FRAMES) {
+                    gapEnd++
+                }
+                if (gapEnd < smoothed.size && smoothed[gapEnd].isNotEmpty() && gapEnd > i + 1) {
+                    for (k in (i + 1) until gapEnd) {
+                        smoothed[k] = smoothed[i]
+                    }
+                }
             }
+            i++
         }
 
+        // Union overlapping boxes across +-3 nearby frames
         val expanded = MutableList(smoothed.size) { idx ->
             val current = smoothed[idx]
             if (current.isEmpty()) {
@@ -219,8 +257,8 @@ object SubtitleDetector {
                     var b = base.bottom
                     var r = base.right
                     var t = base.top
-                    val from = max(0, idx - 2)
-                    val to = min(smoothed.size - 1, idx + 2)
+                    val from = max(0, idx - 3)
+                    val to = min(smoothed.size - 1, idx + 3)
                     for (j in from..to) {
                         for (other in smoothed[j]) {
                             val vOverlap = min(t, other.top) - max(b, other.bottom)
@@ -244,9 +282,14 @@ object SubtitleDetector {
             if (boxes.isEmpty()) {
                 null
             } else {
+                val prevEmpty = (idx == 0) || expanded[idx - 1].isEmpty()
+                val nextEmpty = (idx == expanded.lastIndex) || expanded[idx + 1].isEmpty()
+                val startPad = if (prevEmpty) PRE_ROLL_MS else halfStep
+                val endPad = if (nextEmpty) POST_ROLL_MS else (SAMPLE_STEP_MS + halfStep)
+
                 TimedBoxes(
-                    startMs = max(0L, timeMs - halfStep),
-                    endMs = timeMs + SAMPLE_STEP_MS + halfStep,
+                    startMs = max(0L, timeMs - startPad),
+                    endMs = timeMs + endPad,
                     boxes = boxes
                 )
             }
