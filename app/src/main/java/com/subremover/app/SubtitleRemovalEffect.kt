@@ -82,12 +82,19 @@ class SubtitleRemovalEffect(
         }
 
         private fun findBoxesForTime(timeMs: Long): List<GlBox> {
+            val combined = ArrayList<GlBox>(12)
             for (entry in timeline) {
                 if (timeMs in entry.startMs..entry.endMs) {
-                    return entry.boxes
+                    for (b in entry.boxes) {
+                        if (combined.size < 12 && !combined.contains(b)) {
+                            combined.add(b)
+                        }
+                    }
+                } else if (entry.startMs > timeMs) {
+                    break
                 }
             }
-            return emptyList()
+            return combined
         }
 
         override fun release() {
@@ -134,6 +141,31 @@ class SubtitleRemovalEffect(
             uniform vec4 uBox11;
 
             varying vec2 vTexSamplingCoord;
+
+            // Detects exact subtitle letters + outline footprint so empty corners inside box stay sharp
+            float computeStrokeMask(vec2 uv, vec3 centerCol) {
+                vec2 px = 1.0 / uTexSize;
+                vec3 minC = centerCol;
+                vec3 maxC = centerCol;
+
+                vec3 s1 = texture2D(uTexSampler, clamp(uv + vec2( px.x * 5.0,  0.0), 0.0, 1.0)).rgb;
+                vec3 s2 = texture2D(uTexSampler, clamp(uv + vec2(-px.x * 5.0,  0.0), 0.0, 1.0)).rgb;
+                vec3 s3 = texture2D(uTexSampler, clamp(uv + vec2( 0.0,  px.y * 5.0), 0.0, 1.0)).rgb;
+                vec3 s4 = texture2D(uTexSampler, clamp(uv + vec2( 0.0, -px.y * 5.0), 0.0, 1.0)).rgb;
+
+                vec3 s5 = texture2D(uTexSampler, clamp(uv + vec2( px.x * 9.0,  px.y * 9.0), 0.0, 1.0)).rgb;
+                vec3 s6 = texture2D(uTexSampler, clamp(uv + vec2(-px.x * 9.0,  px.y * 9.0), 0.0, 1.0)).rgb;
+                vec3 s7 = texture2D(uTexSampler, clamp(uv + vec2( px.x * 9.0, -px.y * 9.0), 0.0, 1.0)).rgb;
+                vec3 s8 = texture2D(uTexSampler, clamp(uv + vec2(-px.x * 9.0, -px.y * 9.0), 0.0, 1.0)).rgb;
+
+                minC = min(minC, min(min(s1, s2), min(s3, s4)));
+                minC = min(minC, min(min(s5, s6), min(s7, s8)));
+                maxC = max(maxC, max(max(s1, s2), max(s3, s4)));
+                maxC = max(maxC, max(max(s5, s6), max(s7, s8)));
+
+                float span = length(maxC - minC);
+                return smoothstep(0.10, 0.24, span);
+            }
 
             vec3 sampleSoftBlur(vec2 uv) {
                 vec2 px = 8.0 / uTexSize;
@@ -198,16 +230,20 @@ class SubtitleRemovalEffect(
                 return mix(vFill, hFill, hWeight);
             }
 
-            vec3 processBox(vec2 uv, vec4 box, vec3 currentColor) {
+            vec3 processBox(vec2 uv, vec4 box, vec3 currentColor, vec3 origColor) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) {
                     return currentColor;
                 }
-                vec2 feather = 10.0 / uTexSize;
+                vec2 feather = 8.0 / uTexSize;
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) *
                            (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) *
                            (1.0 - smoothstep(box.w - feather.y, box.w, uv.y));
-                float mask = clamp(mx * my, 0.0, 1.0);
+                float boxMask = clamp(mx * my, 0.0, 1.0);
+                if (boxMask <= 0.001) return currentColor;
+
+                float strokeMask = computeStrokeMask(uv, origColor);
+                float mask = boxMask * strokeMask;
                 if (mask <= 0.001) return currentColor;
 
                 vec3 replaced = (uSeamless == 1)
@@ -221,18 +257,18 @@ class SubtitleRemovalEffect(
                 vec4 orig = texture2D(uTexSampler, vTexSamplingCoord);
                 vec3 color = orig.rgb;
 
-                if (uBoxCount > 0)  color = processBox(vTexSamplingCoord, uBox0,  color);
-                if (uBoxCount > 1)  color = processBox(vTexSamplingCoord, uBox1,  color);
-                if (uBoxCount > 2)  color = processBox(vTexSamplingCoord, uBox2,  color);
-                if (uBoxCount > 3)  color = processBox(vTexSamplingCoord, uBox3,  color);
-                if (uBoxCount > 4)  color = processBox(vTexSamplingCoord, uBox4,  color);
-                if (uBoxCount > 5)  color = processBox(vTexSamplingCoord, uBox5,  color);
-                if (uBoxCount > 6)  color = processBox(vTexSamplingCoord, uBox6,  color);
-                if (uBoxCount > 7)  color = processBox(vTexSamplingCoord, uBox7,  color);
-                if (uBoxCount > 8)  color = processBox(vTexSamplingCoord, uBox8,  color);
-                if (uBoxCount > 9)  color = processBox(vTexSamplingCoord, uBox9,  color);
-                if (uBoxCount > 10) color = processBox(vTexSamplingCoord, uBox10, color);
-                if (uBoxCount > 11) color = processBox(vTexSamplingCoord, uBox11, color);
+                if (uBoxCount > 0)  color = processBox(vTexSamplingCoord, uBox0,  color, orig.rgb);
+                if (uBoxCount > 1)  color = processBox(vTexSamplingCoord, uBox1,  color, orig.rgb);
+                if (uBoxCount > 2)  color = processBox(vTexSamplingCoord, uBox2,  color, orig.rgb);
+                if (uBoxCount > 3)  color = processBox(vTexSamplingCoord, uBox3,  color, orig.rgb);
+                if (uBoxCount > 4)  color = processBox(vTexSamplingCoord, uBox4,  color, orig.rgb);
+                if (uBoxCount > 5)  color = processBox(vTexSamplingCoord, uBox5,  color, orig.rgb);
+                if (uBoxCount > 6)  color = processBox(vTexSamplingCoord, uBox6,  color, orig.rgb);
+                if (uBoxCount > 7)  color = processBox(vTexSamplingCoord, uBox7,  color, orig.rgb);
+                if (uBoxCount > 8)  color = processBox(vTexSamplingCoord, uBox8,  color, orig.rgb);
+                if (uBoxCount > 9)  color = processBox(vTexSamplingCoord, uBox9,  color, orig.rgb);
+                if (uBoxCount > 10) color = processBox(vTexSamplingCoord, uBox10, color, orig.rgb);
+                if (uBoxCount > 11) color = processBox(vTexSamplingCoord, uBox11, color, orig.rgb);
 
                 gl_FragColor = vec4(color, orig.a);
             }
