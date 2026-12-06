@@ -121,23 +121,10 @@ class SubtitleRemovalEffect(
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 feather = 10.0 / uTexSize;
+                vec2 feather = 8.0 / uTexSize;
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) * (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) * (1.0 - smoothstep(box.w - feather.y, box.w, uv.y));
                 return clamp(mx * my, 0.0, 1.0);
-            }
-
-            float computeStrokeMask(vec2 uv, vec3 centerCol) {
-                vec2 px = 1.0 / uTexSize;
-                vec3 s1 = texture2D(uTexSampler, clamp(uv + vec2( px.x * 5.0,  0.0), 0.0, 1.0)).rgb;
-                vec3 s2 = texture2D(uTexSampler, clamp(uv + vec2(-px.x * 5.0,  0.0), 0.0, 1.0)).rgb;
-                vec3 s3 = texture2D(uTexSampler, clamp(uv + vec2( 0.0,  px.y * 5.0), 0.0, 1.0)).rgb;
-                vec3 s4 = texture2D(uTexSampler, clamp(uv + vec2( 0.0, -px.y * 5.0), 0.0, 1.0)).rgb;
-                vec3 s5 = texture2D(uTexSampler, clamp(uv + vec2( px.x * 9.0,  px.y * 9.0), 0.0, 1.0)).rgb;
-                vec3 s6 = texture2D(uTexSampler, clamp(uv + vec2(-px.x * 9.0, -px.y * 9.0), 0.0, 1.0)).rgb;
-                vec3 minC = min(centerCol, min(min(min(s1, s2), min(s3, s4)), min(s5, s6)));
-                vec3 maxC = max(centerCol, max(max(max(s1, s2), max(s3, s4)), max(s5, s6)));
-                return smoothstep(0.06, 0.16, length(maxC - minC));
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -225,14 +212,8 @@ class SubtitleRemovalEffect(
                     return;
                 }
 
-                float mask = bestMask * computeStrokeMask(uv, orig.rgb);
-                if (mask <= 0.001) {
-                    gl_FragColor = orig;
-                    return;
-                }
-
                 vec3 replaced = (uSeamless == 1) ? sampleSeamlessFill(uv, activeBox) : sampleSoftBlur(uv);
-                gl_FragColor = vec4(mix(orig.rgb, replaced, mask), orig.a);
+                gl_FragColor = vec4(mix(orig.rgb, replaced, bestMask), orig.a);
             }
         """
     }
