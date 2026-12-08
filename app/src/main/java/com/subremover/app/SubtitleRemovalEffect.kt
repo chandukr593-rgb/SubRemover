@@ -54,13 +54,17 @@ class SubtitleRemovalEffect(
                 glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                 glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
-                glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(12))
-                for (i in 0 until 12) {
+                glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(MAX_SHADER_BOXES))
+                for (i in 0 until MAX_SHADER_BOXES) {
                     val b = activeBoxes.getOrNull(i)
                     val arr = if (b != null) floatArrayOf(b.left, b.bottom, b.right, b.top) else floatArrayOf(0f, 0f, 0f, 0f)
                     glProgram.setFloatsUniform("uBox$i", arr)
                 }
-                glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
+                glProgram.setBufferAttribute(
+                    "aFramePosition",
+                    GlUtil.getNormalizedCoordinateBounds(),
+                    GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE
+                )
                 glProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             } catch (e: GlUtil.GlException) {
@@ -72,14 +76,14 @@ class SubtitleRemovalEffect(
             if (timeline.isEmpty()) return emptyList()
             if (hintIdx >= timeline.size || timeMs < timeline[hintIdx].startMs) hintIdx = 0
             while (hintIdx < timeline.size && timeline[hintIdx].endMs < timeMs) hintIdx++
-            val combined = ArrayList<GlBox>(12)
+            val combined = ArrayList<GlBox>(MAX_SHADER_BOXES)
             var idx = hintIdx
             while (idx < timeline.size) {
                 val entry = timeline[idx]
                 if (entry.startMs > timeMs) break
                 if (timeMs in entry.startMs..entry.endMs) {
                     for (b in entry.boxes) {
-                        if (combined.size < 12 && !combined.contains(b)) combined.add(b)
+                        if (combined.size < MAX_SHADER_BOXES && !combined.contains(b)) combined.add(b)
                     }
                 }
                 idx++
@@ -89,11 +93,17 @@ class SubtitleRemovalEffect(
 
         override fun release() {
             super.release()
-            try { glProgram.delete() } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
+            try {
+                glProgram.delete()
+            } catch (e: GlUtil.GlException) {
+                throw VideoFrameProcessingException(e)
+            }
         }
     }
 
     companion object {
+        private const val MAX_SHADER_BOXES = 20
+
         private const val VERTEX_SHADER = """
             #version 100
             attribute vec4 aFramePosition;
@@ -116,6 +126,8 @@ class SubtitleRemovalEffect(
             uniform vec4 uBox0;  uniform vec4 uBox1;  uniform vec4 uBox2;  uniform vec4 uBox3;
             uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
             uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
+            uniform vec4 uBox12; uniform vec4 uBox13; uniform vec4 uBox14; uniform vec4 uBox15;
+            uniform vec4 uBox16; uniform vec4 uBox17; uniform vec4 uBox18; uniform vec4 uBox19;
 
             varying vec2 vTexSamplingCoord;
 
@@ -128,16 +140,20 @@ class SubtitleRemovalEffect(
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 7.0 / uTexSize;
-                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
+                vec2 px = 14.0 / uTexSize;
+                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
                 sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
                 sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
                 sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
                 sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
                 return sum;
             }
 
@@ -206,6 +222,14 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 9)  { m = evalBoxMask(uv, uBox9);  if (m > bestMask) { bestMask = m; activeBox = uBox9;  } }
                 if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > bestMask) { bestMask = m; activeBox = uBox10; } }
                 if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > bestMask) { bestMask = m; activeBox = uBox11; } }
+                if (uBoxCount > 12) { m = evalBoxMask(uv, uBox12); if (m > bestMask) { bestMask = m; activeBox = uBox12; } }
+                if (uBoxCount > 13) { m = evalBoxMask(uv, uBox13); if (m > bestMask) { bestMask = m; activeBox = uBox13; } }
+                if (uBoxCount > 14) { m = evalBoxMask(uv, uBox14); if (m > bestMask) { bestMask = m; activeBox = uBox14; } }
+                if (uBoxCount > 15) { m = evalBoxMask(uv, uBox15); if (m > bestMask) { bestMask = m; activeBox = uBox15; } }
+                if (uBoxCount > 16) { m = evalBoxMask(uv, uBox16); if (m > bestMask) { bestMask = m; activeBox = uBox16; } }
+                if (uBoxCount > 17) { m = evalBoxMask(uv, uBox17); if (m > bestMask) { bestMask = m; activeBox = uBox17; } }
+                if (uBoxCount > 18) { m = evalBoxMask(uv, uBox18); if (m > bestMask) { bestMask = m; activeBox = uBox18; } }
+                if (uBoxCount > 19) { m = evalBoxMask(uv, uBox19); if (m > bestMask) { bestMask = m; activeBox = uBox19; } }
 
                 if (bestMask <= 0.001) {
                     gl_FragColor = orig;
