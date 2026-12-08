@@ -44,8 +44,8 @@ fun SubRemoverScreen() {
     val context = LocalContext.current
     val processState by VideoProcessService.state.collectAsState()
 
-    var selectedLanguage by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
-    var selectedScanArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
+    var selectedLanguage by remember { mutableStateOf(SubtitleLanguage.ALL) }
+    var selectedScanArea by remember { mutableStateOf(ScanArea.FULL_SCREEN) }
     var seamlessMode by remember { mutableStateOf(true) }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -83,19 +83,24 @@ fun SubRemoverScreen() {
     ) {
         Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "100% Free & Offline • Fast Background Processing",
+            text = "100% Free & Offline • Video ke Saare Words Hide Karein",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Subtitle Language:", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Text Language:", fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = selectedLanguage == SubtitleLanguage.ALL,
+                        onClick = { if (!processState.isProcessing) selectedLanguage = SubtitleLanguage.ALL },
+                        label = { Text("All") }
+                    )
                     FilterChip(
                         selected = selectedLanguage == SubtitleLanguage.ENGLISH,
                         onClick = { if (!processState.isProcessing) selectedLanguage = SubtitleLanguage.ENGLISH },
-                        label = { Text("English / Hinglish") }
+                        label = { Text("English") }
                     )
                     FilterChip(
                         selected = selectedLanguage == SubtitleLanguage.HINDI,
@@ -107,18 +112,18 @@ fun SubRemoverScreen() {
                 Text("Scan Area:", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(
-                        selected = selectedScanArea == ScanArea.BOTTOM_HALF,
-                        onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.BOTTOM_HALF },
-                        label = { Text("Bottom Half (Best)") }
-                    )
-                    FilterChip(
                         selected = selectedScanArea == ScanArea.FULL_SCREEN,
                         onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.FULL_SCREEN },
-                        label = { Text("Full Screen") }
+                        label = { Text("Full Screen (All)") }
+                    )
+                    FilterChip(
+                        selected = selectedScanArea == ScanArea.BOTTOM_HALF,
+                        onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.BOTTOM_HALF },
+                        label = { Text("Bottom Half") }
                     )
                 }
 
-                Text("Removal Style:", fontWeight = FontWeight.SemiBold)
+                Text("Hide Style:", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(
                         selected = seamlessMode,
@@ -140,7 +145,9 @@ fun SubRemoverScreen() {
                 if (needed.isEmpty()) launchFastPicker() else permissionLauncher.launch(needed)
             },
             enabled = !processState.isProcessing,
-            modifier = Modifier.fillMaxWidth().height(54.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
         ) {
             Text(
                 if (processState.isProcessing) "Background me chal raha hai..."
@@ -152,7 +159,9 @@ fun SubRemoverScreen() {
             Button(
                 onClick = { VideoProcessService.cancelProcessing(context) },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
             ) {
                 Text("Cancel Processing")
             }
