@@ -25,7 +25,7 @@ import kotlin.math.min
 data class GlBox(val left: Float, val bottom: Float, val right: Float, val top: Float)
 data class TimedBoxes(val startMs: Long, val endMs: Long, val boxes: List<GlBox>)
 enum class SubtitleLanguage { ALL, ENGLISH, HINDI }
-enum class ScanArea { FULL_SCREEN, BOTTOM_HALF }
+enum class ScanArea { BOTTOM_HALF, FULL_SCREEN }
 
 object SubtitleDetector {
 
@@ -34,7 +34,7 @@ object SubtitleDetector {
     private const val PRE_ROLL_MS = 280L
     private const val POST_ROLL_MS = 280L
     private const val MAX_GAP_BRIDGE = 5
-    private const val MAX_BOXES = 20
+    private const val MAX_BOXES = 16
 
     suspend fun detectSubtitles(
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, onProgress: (Int) -> Unit
@@ -182,13 +182,17 @@ object SubtitleDetector {
     }
 
     private fun collectRects(text: Text, w: Int, h: Int, scanArea: ScanArea, rects: MutableList<FloatArray>) {
-        val padX = 0.032f
-        val padY = 0.018f
+        val padX = 0.024f
+        val padY = 0.010f
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
+                if (line.text.trim().length < 2) continue
+                val boxW = (b.right - b.left).toFloat() / w
+                val boxH = (b.bottom - b.top).toFloat() / h
+                if (boxH > 0.20f || boxW < 0.02f) continue
                 val centerY = (b.top + b.bottom) * 0.5f / h
-                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.50f) continue
+                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.52f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f)
                 val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (b.top.toFloat() / h - padY).coerceIn(0f, 1f)
@@ -207,7 +211,7 @@ object SubtitleDetector {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
                 val hGap = max(curr[0], prev[0]) - min(curr[2], prev[2])
-                if (vOv / minH > 0.55f && hGap <= 0.028f) {
+                if (vOv / minH > 0.55f && hGap <= 0.026f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -223,7 +227,7 @@ object SubtitleDetector {
                 val hOv = min(prev[2], curr[2]) - max(prev[0], curr[0])
                 val minW = min(prev[2] - prev[0], curr[2] - curr[0]).coerceAtLeast(0.001f)
                 val vGap = max(curr[1], prev[1]) - min(curr[3], prev[3])
-                if (hOv / minW > 0.35f && vGap <= 0.022f) {
+                if (hOv / minW > 0.45f && vGap <= 0.015f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -251,13 +255,13 @@ object SubtitleDetector {
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val baseH = (t - b).coerceAtLeast(0.001f)
                 val baseW = (r - l).coerceAtLeast(0.001f)
-                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
+                for (j in max(0, idx - 1)..min(smoothed.size - 1, idx + 1)) {
                     for (o in smoothed[j]) {
                         val vOv = min(t, o.top) - max(b, o.bottom)
                         val hOv = min(r, o.right) - max(l, o.left)
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if (vOv / minH > 0.55f && hOv / minW > 0.30f) {
+                        if (vOv / minH > 0.60f && hOv / minW > 0.35f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
