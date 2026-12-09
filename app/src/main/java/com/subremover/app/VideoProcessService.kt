@@ -61,7 +61,7 @@ class VideoProcessService : Service() {
                 val lang = runCatching { SubtitleLanguage.valueOf(intent.getStringExtra(EXTRA_LANG) ?: "") }.getOrDefault(SubtitleLanguage.ALL)
                 val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.FULL_SCREEN)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
-                startFg("1/2 Text scan ho raha hai...", 0)
+                startFg("1/2 Subtitles scan ho rahe hain...", 0)
                 activeJob?.cancel()
                 activeJob = serviceScope.launch { runPipeline(uri, lang, area, seamless) }
             }
@@ -76,14 +76,14 @@ class VideoProcessService : Service() {
         var tempOut: File? = null
         try {
             lastNotifPct = -1
-            _state.value = ProcessState(true, "1/2 Text scan ho raha hai...", 0, null)
+            _state.value = ProcessState(true, "1/2 Subtitles scan ho rahe hain...", 0, null)
             val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area) { pct ->
                 _state.value = _state.value.copy(progress = pct)
-                updateNotifThrottled("1/2 Text scan ho raha hai... ($pct%)", pct)
+                updateNotifThrottled("1/2 Subtitles scan ho rahe hain... ($pct%)", pct)
             }
             if (timeline.isEmpty()) {
-                _state.value = ProcessState(false, "Koi text nahi mila!", 0, "Is video me koi word detect nahi hua.")
-                showDoneNotif("SubRemover • Koi Text Nahi Mila", "Is video me koi likha hua word detect nahi hua.")
+                _state.value = ProcessState(false, "Koi subtitle nahi mila!", 0, "Language ya Full Screen try karein.")
+                showDoneNotif("SubRemover • Koi Subtitle Nahi Mila", "Is video me subtitle detect nahi hua.")
                 return
             }
             lastNotifPct = -1
@@ -195,10 +195,7 @@ class VideoProcessService : Service() {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "SubRemoved_${System.currentTimeMillis()}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SubRemover")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SubRemover"); put(MediaStore.Video.Media.IS_PENDING, 1) }
         }
         val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext null
         try {
@@ -207,11 +204,7 @@ class VideoProcessService : Service() {
                 return@withContext null
             }
             outStream.use { out -> src.inputStream().use { it.copyTo(out) } }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                ctx.contentResolver.update(uri, values, null, null)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { values.clear(); values.put(MediaStore.Video.Media.IS_PENDING, 0); ctx.contentResolver.update(uri, values, null, null) }
             uri
         } catch (_: Exception) {
             runCatching { ctx.contentResolver.delete(uri, null, null) }
@@ -234,12 +227,8 @@ class VideoProcessService : Service() {
 
         fun startProcessing(context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, seamlessMode: Boolean) {
             val intent = Intent(context, VideoProcessService::class.java).apply {
-                action = ACTION_START
-                data = videoUri
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(EXTRA_LANG, language.name)
-                putExtra(EXTRA_AREA, scanArea.name)
-                putExtra(EXTRA_SEAMLESS, seamlessMode)
+                action = ACTION_START; data = videoUri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(EXTRA_LANG, language.name); putExtra(EXTRA_AREA, scanArea.name); putExtra(EXTRA_SEAMLESS, seamlessMode)
             }
             ContextCompat.startForegroundService(context, intent)
         }
