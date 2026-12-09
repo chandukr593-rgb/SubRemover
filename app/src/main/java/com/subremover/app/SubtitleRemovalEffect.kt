@@ -133,10 +133,14 @@ class SubtitleRemovalEffect(
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 feather = 8.0 / uTexSize;
-                float mx = smoothstep(box.x, box.x + feather.x, uv.x) * (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
-                float my = smoothstep(box.y, box.y + feather.y, uv.y) * (1.0 - smoothstep(box.w - feather.y, box.w, uv.y));
-                return clamp(mx * my, 0.0, 1.0);
+                vec2 boxSize = max((box.zw - box.xy) * uTexSize, vec2(1.0));
+                vec2 posPx = (uv - box.xy) * uTexSize;
+                vec2 distEdge = min(posPx, boxSize - posPx);
+                float radius = min(14.0, min(boxSize.x, boxSize.y) * 0.45);
+                vec2 cornerDist = max(vec2(radius) - distEdge, vec2(0.0));
+                float roundedEdge = radius - length(cornerDist);
+                float feather = max(1.0, radius * 0.80);
+                return smoothstep(0.0, feather, roundedEdge);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -159,33 +163,39 @@ class SubtitleRemovalEffect(
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                float topY = min(1.0, box.w + px.y * 8.0);
-                float botY = max(0.0, box.y - px.y * 8.0);
+                float topY  = min(1.0, box.w + px.y * 6.0);
+                float topY2 = min(1.0, box.w + px.y * 14.0);
+                float botY  = max(0.0, box.y - px.y * 6.0);
+                float botY2 = max(0.0, box.y - px.y * 14.0);
                 float leftX = max(0.0, box.x - px.x * 8.0);
                 float rightX = min(1.0, box.z + px.x * 8.0);
 
                 vec3 topAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, topY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x,               topY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, topY), 0.0, 1.0)).rgb
-                ) / 3.0;
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 44.0, topY2), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x,               topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 44.0, topY2), 0.0, 1.0)).rgb
+                ) * 0.20;
 
                 vec3 botAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, botY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x,               botY), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, botY), 0.0, 1.0)).rgb
-                ) / 3.0;
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 44.0, botY2), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x,               botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 44.0, botY2), 0.0, 1.0)).rgb
+                ) * 0.20;
 
                 vec3 leftAvg = (
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 10.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 14.0), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(leftX, uv.y),               0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 10.0), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 14.0), 0.0, 1.0)).rgb
                 ) / 3.0;
 
                 vec3 rightAvg = (
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 10.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 14.0), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(rightX, uv.y),               0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 10.0), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 14.0), 0.0, 1.0)).rgb
                 ) / 3.0;
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x;
@@ -193,13 +203,13 @@ class SubtitleRemovalEffect(
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y;
                 float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
 
-                float wL = 1.0 / (dxL * dxL + 20.0);
-                float wR = 1.0 / (dxR * dxR + 20.0);
-                float wB = 1.0 / (dyB * dyB + 20.0);
-                float wT = 1.0 / (dyT * dyT + 20.0);
+                float wL = 1.0 / (dxL + 10.0);
+                float wR = 1.0 / (dxR + 10.0);
+                float wB = 1.0 / (dyB + 10.0);
+                float wT = 1.0 / (dyT + 10.0);
 
                 vec3 diffused = (leftAvg * wL + rightAvg * wR + botAvg * wB + topAvg * wT) / (wL + wR + wB + wT);
-                float grain = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
+                float grain = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
                 return clamp(diffused + grain, 0.0, 1.0);
             }
 
