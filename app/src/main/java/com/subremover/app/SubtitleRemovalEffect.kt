@@ -54,8 +54,8 @@ class SubtitleRemovalEffect(
                 glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                 glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
-                glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(20))
-                for (i in 0 until 20) {
+                glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(16))
+                for (i in 0 until 16) {
                     val b = activeBoxes.getOrNull(i)
                     val arr = if (b != null) floatArrayOf(b.left, b.bottom, b.right, b.top) else floatArrayOf(0f, 0f, 0f, 0f)
                     glProgram.setFloatsUniform("uBox$i", arr)
@@ -72,14 +72,14 @@ class SubtitleRemovalEffect(
             if (timeline.isEmpty()) return emptyList()
             if (hintIdx >= timeline.size || timeMs < timeline[hintIdx].startMs) hintIdx = 0
             while (hintIdx < timeline.size && timeline[hintIdx].endMs < timeMs) hintIdx++
-            val combined = ArrayList<GlBox>(20)
+            val combined = ArrayList<GlBox>(16)
             var idx = hintIdx
             while (idx < timeline.size) {
                 val entry = timeline[idx]
                 if (entry.startMs > timeMs) break
                 if (timeMs in entry.startMs..entry.endMs) {
                     for (b in entry.boxes) {
-                        if (combined.size < 20 && !combined.contains(b)) combined.add(b)
+                        if (combined.size < 16 && !combined.contains(b)) combined.add(b)
                     }
                 }
                 idx++
@@ -117,33 +117,28 @@ class SubtitleRemovalEffect(
             uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
             uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
             uniform vec4 uBox12; uniform vec4 uBox13; uniform vec4 uBox14; uniform vec4 uBox15;
-            uniform vec4 uBox16; uniform vec4 uBox17; uniform vec4 uBox18; uniform vec4 uBox19;
 
             varying vec2 vTexSamplingCoord;
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 feather = 8.0 / uTexSize;
+                vec2 feather = max(min(vec2(12.0, 8.0) / uTexSize, (box.zw - box.xy) * 0.35), 1.0 / uTexSize);
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) * (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) * (1.0 - smoothstep(box.w - feather.y, box.w, uv.y));
                 return clamp(mx * my, 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 14.0 / uTexSize;
-                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
+                vec2 px = 12.0 / uTexSize;
+                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.9, px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.9, px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.9, -px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.9, -px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
                 return sum;
             }
 
@@ -157,19 +152,19 @@ class SubtitleRemovalEffect(
                 float rightX = min(1.0, box.z + px.x * 8.0);
 
                 vec3 topAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 42.0, topY2), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 18.0, topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 54.0, topY2), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 27.0, topY),  0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x,               topY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 18.0, topY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 42.0, topY2), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 27.0, topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 54.0, topY2), 0.0, 1.0)).rgb
                 ) * 0.20;
 
                 vec3 botAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 42.0, botY2), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 18.0, botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 54.0, botY2), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 27.0, botY),  0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x,               botY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 18.0, botY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 42.0, botY2), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 27.0, botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 54.0, botY2), 0.0, 1.0)).rgb
                 ) * 0.20;
 
                 vec3 leftAvg = (
@@ -189,13 +184,13 @@ class SubtitleRemovalEffect(
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y;
                 float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
 
-                float wL = 1.0 / (dxL + 12.0);
-                float wR = 1.0 / (dxR + 12.0);
+                float wL = 1.0 / (dxL + 18.0);
+                float wR = 1.0 / (dxR + 18.0);
                 float wB = 1.0 / (dyB + 12.0);
                 float wT = 1.0 / (dyT + 12.0);
 
                 vec3 diffused = (leftAvg * wL + rightAvg * wR + botAvg * wB + topAvg * wT) / (wL + wR + wB + wT);
-                float grain = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
+                float grain = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.010;
                 return clamp(diffused + grain, 0.0, 1.0);
             }
 
@@ -222,10 +217,6 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 13) { m = evalBoxMask(uv, uBox13); if (m > bestMask) { bestMask = m; activeBox = uBox13; } }
                 if (uBoxCount > 14) { m = evalBoxMask(uv, uBox14); if (m > bestMask) { bestMask = m; activeBox = uBox14; } }
                 if (uBoxCount > 15) { m = evalBoxMask(uv, uBox15); if (m > bestMask) { bestMask = m; activeBox = uBox15; } }
-                if (uBoxCount > 16) { m = evalBoxMask(uv, uBox16); if (m > bestMask) { bestMask = m; activeBox = uBox16; } }
-                if (uBoxCount > 17) { m = evalBoxMask(uv, uBox17); if (m > bestMask) { bestMask = m; activeBox = uBox17; } }
-                if (uBoxCount > 18) { m = evalBoxMask(uv, uBox18); if (m > bestMask) { bestMask = m; activeBox = uBox18; } }
-                if (uBoxCount > 19) { m = evalBoxMask(uv, uBox19); if (m > bestMask) { bestMask = m; activeBox = uBox19; } }
 
                 if (bestMask <= 0.001) {
                     gl_FragColor = orig;
