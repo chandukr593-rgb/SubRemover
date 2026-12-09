@@ -31,8 +31,8 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 65_000L
     private const val SAMPLE_STEP_MS = 65L
-    private const val PRE_ROLL_MS = 150L
-    private const val POST_ROLL_MS = 150L
+    private const val PRE_ROLL_MS = 140L
+    private const val POST_ROLL_MS = 140L
     private const val MAX_GAP_BRIDGE = 4
     const val MAX_BOXES = 20
 
@@ -145,8 +145,13 @@ object SubtitleDetector {
                         if (img != null) {
                             val uw = if (rotation == 90 || rotation == 270) img.height else img.width
                             val uh = if (rotation == 90 || rotation == 270) img.width else img.height
-                            val inputImg = InputImage.fromMediaImage(img, rotation)
-                            val boxes = detectWithRecognizers(recognizers, inputImg, uw, uh, scanArea)
+                            val boxes = detectWithRecognizers(
+                                recognizers = recognizers,
+                                imageProvider = { InputImage.fromMediaImage(img, rotation) },
+                                w = uw,
+                                h = uh,
+                                scanArea = scanArea
+                            )
                             rawFrames.add((ptsUs / 1000L) to boxes)
                             lastSampleUs = ptsUs
                             if (durationUs > 0L) {
@@ -187,9 +192,13 @@ object SubtitleDetector {
                     r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 }
                 val boxes = if (bmp != null) {
-                    val inputImg = InputImage.fromBitmap(bmp, 0)
-                    detectWithRecognizers(recognizers, inputImg, bmp.width, bmp.height, scanArea)
-                        .also { bmp.recycle() }
+                    detectWithRecognizers(
+                        recognizers = recognizers,
+                        imageProvider = { InputImage.fromBitmap(bmp, 0) },
+                        w = bmp.width,
+                        h = bmp.height,
+                        scanArea = scanArea
+                    ).also { bmp.recycle() }
                 } else emptyList()
                 rawFrames.add(tMs to boxes)
                 onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100))
@@ -203,7 +212,7 @@ object SubtitleDetector {
 
     private suspend fun detectWithRecognizers(
         recognizers: List<TextRecognizer>,
-        image: InputImage,
+        imageProvider: () -> InputImage,
         w: Int,
         h: Int,
         scanArea: ScanArea
@@ -211,7 +220,7 @@ object SubtitleDetector {
         if (w <= 0 || h <= 0) return emptyList()
         val allRects = mutableListOf<FloatArray>()
         for (rec in recognizers) {
-            val text = runCatching { rec.process(image).awaitResult() }.getOrNull() ?: continue
+            val text = runCatching { rec.process(imageProvider()).awaitResult() }.getOrNull() ?: continue
             collectRects(text, w, h, scanArea, allRects)
         }
         val merged = mergeRects(allRects)
@@ -227,8 +236,8 @@ object SubtitleDetector {
         scanArea: ScanArea,
         out: MutableList<FloatArray>
     ) {
-        val padX = 0.032f
-        val padY = 0.018f
+        val padX = 0.022f
+        val padY = 0.012f
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
@@ -253,7 +262,7 @@ object SubtitleDetector {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
                 val hGap = max(curr[0], prev[0]) - min(curr[2], prev[2])
-                if (vOv / minH > 0.55f && hGap <= 0.03f) {
+                if (vOv / minH > 0.55f && hGap <= 0.028f) {
                     prev[0] = min(prev[0], curr[0])
                     prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2])
@@ -272,7 +281,7 @@ object SubtitleDetector {
                 val hOv = min(prev[2], curr[2]) - max(prev[0], curr[0])
                 val minW = min(prev[2] - prev[0], curr[2] - curr[0]).coerceAtLeast(0.001f)
                 val vGap = max(curr[1], prev[1]) - min(curr[3], prev[3])
-                if (hOv / minW > 0.35f && vGap <= 0.025f) {
+                if (hOv / minW > 0.35f && vGap <= 0.022f) {
                     prev[0] = min(prev[0], curr[0])
                     prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2])
