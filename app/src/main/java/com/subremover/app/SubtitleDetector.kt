@@ -31,8 +31,8 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 65_000L
     private const val SAMPLE_STEP_MS = 65L
-    private const val PRE_ROLL_MS = 280L
-    private const val POST_ROLL_MS = 280L
+    private const val PRE_ROLL_MS = 300L
+    private const val POST_ROLL_MS = 300L
     private const val MAX_GAP_BRIDGE = 5
     private const val MAX_BOXES = 16
 
@@ -182,8 +182,8 @@ object SubtitleDetector {
     }
 
     private fun collectRects(text: Text, w: Int, h: Int, scanArea: ScanArea, rects: MutableList<FloatArray>) {
-        val padX = 0.024f
-        val padY = 0.010f
+        val padX = 0.034f
+        val padY = 0.016f
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
@@ -211,7 +211,7 @@ object SubtitleDetector {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
                 val hGap = max(curr[0], prev[0]) - min(curr[2], prev[2])
-                if (vOv / minH > 0.55f && hGap <= 0.026f) {
+                if (vOv / minH > 0.55f && hGap <= 0.028f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -255,13 +255,13 @@ object SubtitleDetector {
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val baseH = (t - b).coerceAtLeast(0.001f)
                 val baseW = (r - l).coerceAtLeast(0.001f)
-                for (j in max(0, idx - 1)..min(smoothed.size - 1, idx + 1)) {
+                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
                     for (o in smoothed[j]) {
                         val vOv = min(t, o.top) - max(b, o.bottom)
                         val hOv = min(r, o.right) - max(l, o.left)
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if (vOv / minH > 0.60f && hOv / minW > 0.35f) {
+                        if (vOv / minH > 0.55f && hOv / minW > 0.30f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
