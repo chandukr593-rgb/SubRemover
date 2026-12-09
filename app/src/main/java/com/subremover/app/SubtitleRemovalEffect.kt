@@ -102,7 +102,7 @@ class SubtitleRemovalEffect(
     }
 
     companion object {
-        private const val MAX_SHADER_BOXES = 20
+        private const val MAX_SHADER_BOXES = 16
 
         private const val VERTEX_SHADER = """
             #version 100
@@ -127,7 +127,6 @@ class SubtitleRemovalEffect(
             uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
             uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
             uniform vec4 uBox12; uniform vec4 uBox13; uniform vec4 uBox14; uniform vec4 uBox15;
-            uniform vec4 uBox16; uniform vec4 uBox17; uniform vec4 uBox18; uniform vec4 uBox19;
 
             varying vec2 vTexSamplingCoord;
 
@@ -144,20 +143,16 @@ class SubtitleRemovalEffect(
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 14.0 / uTexSize;
-                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.12;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.8, -px.y * 1.8), 0.0, 1.0)).rgb * 0.08;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x * 2.5, 0.0), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
-                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y * 2.5), 0.0, 1.0)).rgb * 0.05;
+                vec2 px = 12.0 / uTexSize;
+                vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.9, px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.9, px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(px.x * 1.9, -px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
+                sum += texture2D(uTexSampler, clamp(uv + vec2(-px.x * 1.9, -px.y * 1.9), 0.0, 1.0)).rgb * 0.08;
                 return sum;
             }
 
@@ -171,31 +166,27 @@ class SubtitleRemovalEffect(
                 float rightX = min(1.0, box.z + px.x * 8.0);
 
                 vec3 topAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 44.0, topY2), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, topY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 36.0, topY2), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x,               topY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, topY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 44.0, topY2), 0.0, 1.0)).rgb
-                ) * 0.20;
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 36.0, topY2), 0.0, 1.0)).rgb
+                ) / 3.0;
 
                 vec3 botAvg = (
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 44.0, botY2), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 22.0, botY),  0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(uv.x - px.x * 36.0, botY2), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(uv.x,               botY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 22.0, botY),  0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 44.0, botY2), 0.0, 1.0)).rgb
-                ) * 0.20;
+                    texture2D(uTexSampler, clamp(vec2(uv.x + px.x * 36.0, botY2), 0.0, 1.0)).rgb
+                ) / 3.0;
 
                 vec3 leftAvg = (
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 14.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y - px.y * 12.0), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(leftX, uv.y),               0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 14.0), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(leftX, uv.y + px.y * 12.0), 0.0, 1.0)).rgb
                 ) / 3.0;
 
                 vec3 rightAvg = (
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 14.0), 0.0, 1.0)).rgb +
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y - px.y * 12.0), 0.0, 1.0)).rgb +
                     texture2D(uTexSampler, clamp(vec2(rightX, uv.y),               0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 14.0), 0.0, 1.0)).rgb
+                    texture2D(uTexSampler, clamp(vec2(rightX, uv.y + px.y * 12.0), 0.0, 1.0)).rgb
                 ) / 3.0;
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x;
@@ -236,10 +227,6 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 13) { m = evalBoxMask(uv, uBox13); if (m > bestMask) { bestMask = m; activeBox = uBox13; } }
                 if (uBoxCount > 14) { m = evalBoxMask(uv, uBox14); if (m > bestMask) { bestMask = m; activeBox = uBox14; } }
                 if (uBoxCount > 15) { m = evalBoxMask(uv, uBox15); if (m > bestMask) { bestMask = m; activeBox = uBox15; } }
-                if (uBoxCount > 16) { m = evalBoxMask(uv, uBox16); if (m > bestMask) { bestMask = m; activeBox = uBox16; } }
-                if (uBoxCount > 17) { m = evalBoxMask(uv, uBox17); if (m > bestMask) { bestMask = m; activeBox = uBox17; } }
-                if (uBoxCount > 18) { m = evalBoxMask(uv, uBox18); if (m > bestMask) { bestMask = m; activeBox = uBox18; } }
-                if (uBoxCount > 19) { m = evalBoxMask(uv, uBox19); if (m > bestMask) { bestMask = m; activeBox = uBox19; } }
 
                 if (bestMask <= 0.001) {
                     gl_FragColor = orig;
