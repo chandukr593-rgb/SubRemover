@@ -59,7 +59,7 @@ class VideoProcessService : Service() {
             ACTION_START -> {
                 val uri = intent.data ?: run { stopSelf(); return START_NOT_STICKY }
                 val lang = runCatching { SubtitleLanguage.valueOf(intent.getStringExtra(EXTRA_LANG) ?: "") }.getOrDefault(SubtitleLanguage.ALL)
-                val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.FULL_SCREEN)
+                val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.BOTTOM_HALF)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
                 startFg("1/2 Subtitles scan ho rahe hain...", 0)
                 activeJob?.cancel()
