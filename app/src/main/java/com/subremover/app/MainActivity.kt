@@ -45,7 +45,7 @@ fun SubRemoverScreen() {
     val processState by VideoProcessService.state.collectAsState()
 
     var selectedLanguage by remember { mutableStateOf(SubtitleLanguage.ALL) }
-    var selectedScanArea by remember { mutableStateOf(ScanArea.FULL_SCREEN) }
+    var selectedScanArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
     var seamlessMode by remember { mutableStateOf(true) }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -83,7 +83,7 @@ fun SubRemoverScreen() {
     ) {
         Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "100% Free & Offline • Fast Background Processing",
+            text = "100% Free & Offline • Sirf Subtitle Clean Remove",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -112,14 +112,14 @@ fun SubRemoverScreen() {
                 Text("Scan Area:", fontWeight = FontWeight.SemiBold)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilterChip(
-                        selected = selectedScanArea == ScanArea.FULL_SCREEN,
-                        onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.FULL_SCREEN },
-                        label = { Text("Full Screen (Best)") }
-                    )
-                    FilterChip(
                         selected = selectedScanArea == ScanArea.BOTTOM_HALF,
                         onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.BOTTOM_HALF },
-                        label = { Text("Bottom Half") }
+                        label = { Text("Subtitle Zone (Best)") }
+                    )
+                    FilterChip(
+                        selected = selectedScanArea == ScanArea.FULL_SCREEN,
+                        onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.FULL_SCREEN },
+                        label = { Text("Full Screen") }
                     )
                 }
 
