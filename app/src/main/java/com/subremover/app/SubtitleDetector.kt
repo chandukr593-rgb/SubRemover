@@ -34,7 +34,7 @@ object SubtitleDetector {
     private const val PRE_ROLL_MS = 300L
     private const val POST_ROLL_MS = 300L
     private const val MAX_GAP_BRIDGE = 5
-    private const val MAX_BOXES = 16
+    private const val MAX_BOXES = 12
 
     suspend fun detectSubtitles(
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, onProgress: (Int) -> Unit
