@@ -7,17 +7,42 @@ android {
     namespace = "com.subremover.app"
     compileSdk = 34
 
+    val keystoreFile = file("subremover.jks")
+    val hasCustomKeystore = keystoreFile.exists()
+
+    signingConfigs {
+        if (hasCustomKeystore) {
+            create("custom") {
+                storeFile = keystoreFile
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "subremover123"
+                keyAlias = System.getenv("KEY_ALIAS") ?: "subremover"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: "subremover123"
+            }
+        }
+    }
+
+    val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val autoVersionCode = (System.currentTimeMillis() / 60_000L).toInt()
+
     defaultConfig {
         applicationId = "com.subremover.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = autoVersionCode
+        versionName = "1.${ciRun ?: 2}"
     }
 
     buildTypes {
+        debug {
+            if (hasCustomKeystore) {
+                signingConfig = signingConfigs.getByName("custom")
+            }
+        }
         release {
             isMinifyEnabled = false
+            if (hasCustomKeystore) {
+                signingConfig = signingConfigs.getByName("custom")
+            }
         }
     }
 
