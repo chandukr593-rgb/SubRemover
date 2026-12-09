@@ -122,14 +122,14 @@ class SubtitleRemovalEffect(
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 feather = max(min(vec2(12.0, 8.0) / uTexSize, (box.zw - box.xy) * 0.35), 1.0 / uTexSize);
+                vec2 feather = max(min(vec2(8.0, 6.0) / uTexSize, (box.zw - box.xy) * 0.25), 1.0 / uTexSize);
                 float mx = smoothstep(box.x, box.x + feather.x, uv.x) * (1.0 - smoothstep(box.z - feather.x, box.z, uv.x));
                 float my = smoothstep(box.y, box.y + feather.y, uv.y) * (1.0 - smoothstep(box.w - feather.y, box.w, uv.y));
                 return clamp(mx * my, 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 12.0 / uTexSize;
+                vec2 px = 14.0 / uTexSize;
                 vec3 sum = texture2D(uTexSampler, uv).rgb * 0.20;
                 sum += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
                 sum += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
@@ -144,10 +144,10 @@ class SubtitleRemovalEffect(
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                float topY  = min(1.0, box.w + px.y * 6.0);
-                float topY2 = min(1.0, box.w + px.y * 14.0);
-                float botY  = max(0.0, box.y - px.y * 6.0);
-                float botY2 = max(0.0, box.y - px.y * 14.0);
+                float topY  = min(1.0, box.w + px.y * 8.0);
+                float topY2 = min(1.0, box.w + px.y * 16.0);
+                float botY  = max(0.0, box.y - px.y * 8.0);
+                float botY2 = max(0.0, box.y - px.y * 16.0);
                 float leftX = max(0.0, box.x - px.x * 8.0);
                 float rightX = min(1.0, box.z + px.x * 8.0);
 
