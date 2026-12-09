@@ -83,7 +83,7 @@ fun SubRemoverScreen() {
     ) {
         Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "100% Free & Offline • Sirf Subtitle Clean Remove",
+            text = "100% Free & Offline • Fast Background Processing",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
