@@ -29,12 +29,12 @@ enum class ScanArea { FULL_SCREEN, BOTTOM_HALF }
 
 object SubtitleDetector {
 
-    private const val SAMPLE_STEP_US = 65_000L
-    private const val SAMPLE_STEP_MS = 65L
-    private const val PRE_ROLL_MS = 140L
-    private const val POST_ROLL_MS = 140L
-    private const val MAX_GAP_BRIDGE = 4
-    const val MAX_BOXES = 20
+    private const val SAMPLE_STEP_US = 110_000L
+    private const val SAMPLE_STEP_MS = 110L
+    private const val PRE_ROLL_MS = 160L
+    private const val POST_ROLL_MS = 160L
+    private const val MAX_GAP_BRIDGE = 2
+    const val MAX_BOXES = 16
 
     suspend fun detectSubtitles(
         context: Context,
@@ -43,27 +43,20 @@ object SubtitleDetector {
         scanArea: ScanArea,
         onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
-        val recognizers = when (language) {
-            SubtitleLanguage.ALL -> listOf(
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS),
+        val recognizer = when (language) {
+            SubtitleLanguage.ENGLISH -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            SubtitleLanguage.HINDI, SubtitleLanguage.ALL ->
                 TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-            )
-            SubtitleLanguage.ENGLISH -> listOf(
-                TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            )
-            SubtitleLanguage.HINDI -> listOf(
-                TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-            )
         }
         try {
             val fastFrames = runCatching {
-                scanFastWithMediaCodec(context, videoUri, recognizers, scanArea, onProgress)
+                scanFastWithMediaCodec(context, videoUri, recognizer, scanArea, onProgress)
             }.getOrNull()
 
             val rawFrames = if (!fastFrames.isNullOrEmpty()) {
                 fastFrames.toMutableList()
             } else {
-                scanFallbackRetriever(context, videoUri, recognizers, scanArea, onProgress).toMutableList()
+                scanFallbackRetriever(context, videoUri, recognizer, scanArea, onProgress).toMutableList()
             }
 
             if (rawFrames.isEmpty()) return@withContext emptyList()
@@ -72,14 +65,14 @@ object SubtitleDetector {
             val normalized = rawFrames.map { max(0L, it.first - baseMs) to it.second }
             buildSmoothedTimeline(normalized)
         } finally {
-            recognizers.forEach { runCatching { it.close() } }
+            runCatching { recognizer.close() }
         }
     }
 
     private suspend fun scanFastWithMediaCodec(
         context: Context,
         uri: Uri,
-        recognizers: List<TextRecognizer>,
+        recognizer: TextRecognizer,
         scanArea: ScanArea,
         onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
@@ -122,7 +115,7 @@ object SubtitleDetector {
             while (!outputDone) {
                 coroutineContext.ensureActive()
                 if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5_000L)
+                    val inIdx = codec.dequeueInputBuffer(2_000L)
                     if (inIdx >= 0) {
                         val buf = codec.getInputBuffer(inIdx)!!
                         val size = extractor.readSampleData(buf, 0)
@@ -135,7 +128,7 @@ object SubtitleDetector {
                         }
                     }
                 }
-                val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
                 if (outIdx >= 0) {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                     val ptsUs = info.presentationTimeUs
@@ -145,14 +138,8 @@ object SubtitleDetector {
                         if (img != null) {
                             val uw = if (rotation == 90 || rotation == 270) img.height else img.width
                             val uh = if (rotation == 90 || rotation == 270) img.width else img.height
-                            val boxes = detectWithRecognizers(
-                                recognizers = recognizers,
-                                imageProvider = { InputImage.fromMediaImage(img, rotation) },
-                                w = uw,
-                                h = uh,
-                                scanArea = scanArea
-                            )
-                            rawFrames.add((ptsUs / 1000L) to boxes)
+                            val text = recognizer.process(InputImage.fromMediaImage(img, rotation)).awaitResult()
+                            rawFrames.add((ptsUs / 1000L) to extractBoxes(text, uw, uh, scanArea))
                             lastSampleUs = ptsUs
                             if (durationUs > 0L) {
                                 onProgress(((ptsUs * 100L) / durationUs).toInt().coerceIn(0, 100))
@@ -173,7 +160,7 @@ object SubtitleDetector {
     private suspend fun scanFallbackRetriever(
         context: Context,
         uri: Uri,
-        recognizers: List<TextRecognizer>,
+        recognizer: TextRecognizer,
         scanArea: ScanArea,
         onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
@@ -187,18 +174,13 @@ object SubtitleDetector {
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
                 val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960)
+                    r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 720, 720)
                 } else {
                     r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 }
                 val boxes = if (bmp != null) {
-                    detectWithRecognizers(
-                        recognizers = recognizers,
-                        imageProvider = { InputImage.fromBitmap(bmp, 0) },
-                        w = bmp.width,
-                        h = bmp.height,
-                        scanArea = scanArea
-                    ).also { bmp.recycle() }
+                    val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                    extractBoxes(text, bmp.width, bmp.height, scanArea).also { bmp.recycle() }
                 } else emptyList()
                 rawFrames.add(tMs to boxes)
                 onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100))
@@ -210,34 +192,11 @@ object SubtitleDetector {
         return rawFrames
     }
 
-    private suspend fun detectWithRecognizers(
-        recognizers: List<TextRecognizer>,
-        imageProvider: () -> InputImage,
-        w: Int,
-        h: Int,
-        scanArea: ScanArea
-    ): List<GlBox> {
+    private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val allRects = mutableListOf<FloatArray>()
-        for (rec in recognizers) {
-            val text = runCatching { rec.process(imageProvider()).awaitResult() }.getOrNull() ?: continue
-            collectRects(text, w, h, scanArea, allRects)
-        }
-        val merged = mergeRects(allRects)
-        return merged.take(MAX_BOXES).map {
-            GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
-        }
-    }
-
-    private fun collectRects(
-        text: Text,
-        w: Int,
-        h: Int,
-        scanArea: ScanArea,
-        out: MutableList<FloatArray>
-    ) {
         val padX = 0.022f
         val padY = 0.012f
+        val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
@@ -247,8 +206,12 @@ object SubtitleDetector {
                 val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (b.top.toFloat() / h - padY).coerceIn(0f, 1f)
                 val bt = (b.bottom.toFloat() / h + padY).coerceIn(0f, 1f)
-                if (r > l && bt > t) out.add(floatArrayOf(l, t, r, bt))
+                if (r > l && bt > t) rects.add(floatArrayOf(l, t, r, bt))
             }
+        }
+        val merged = mergeRects(rects)
+        return merged.take(MAX_BOXES).map {
+            GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
         }
     }
 
