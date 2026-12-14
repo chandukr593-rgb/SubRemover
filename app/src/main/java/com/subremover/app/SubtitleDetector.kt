@@ -2,6 +2,8 @@ package com.subremover.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -29,11 +31,11 @@ enum class ScanArea { BOTTOM_HALF, FULL_SCREEN }
 
 object SubtitleDetector {
 
-    private const val SAMPLE_STEP_US = 65_000L
-    private const val SAMPLE_STEP_MS = 65L
-    private const val PRE_ROLL_MS = 300L
-    private const val POST_ROLL_MS = 300L
-    private const val MAX_GAP_BRIDGE = 5
+    private const val SAMPLE_STEP_US = 33_000L
+    private const val SAMPLE_STEP_MS = 33L
+    private const val PRE_ROLL_MS = 320L
+    private const val POST_ROLL_MS = 320L
+    private const val MAX_GAP_BRIDGE = 10
     private const val MAX_BOXES = 12
 
     suspend fun detectSubtitles(
@@ -122,7 +124,20 @@ object SubtitleDetector {
                         if (img != null) {
                             val uw = if (rotation == 90 || rotation == 270) img.height else img.width
                             val uh = if (rotation == 90 || rotation == 270) img.width else img.height
-                            val boxes = detectWithRecognizers(recognizers, { InputImage.fromMediaImage(img, rotation) }, uw, uh, scanArea)
+                            var boxes = detectWithRecognizers(
+                                recognizers, { InputImage.fromMediaImage(img, rotation) }, uw, uh, scanArea
+                            )
+                            if (boxes.isEmpty()) {
+                                val contrastBmp = buildContrastBitmapFromY(img)
+                                if (contrastBmp != null) {
+                                    val cw = if (rotation == 90 || rotation == 270) contrastBmp.height else contrastBmp.width
+                                    val ch = if (rotation == 90 || rotation == 270) contrastBmp.width else contrastBmp.height
+                                    boxes = detectWithRecognizers(
+                                        recognizers, { InputImage.fromBitmap(contrastBmp, rotation) }, cw, ch, scanArea
+                                    )
+                                    contrastBmp.recycle()
+                                }
+                            }
                             rawFrames.add((ptsUs / 1000L) to boxes)
                             lastSampleUs = ptsUs
                             if (durationUs > 0L) onProgress(((ptsUs * 100L) / durationUs).toInt().coerceIn(0, 100))
@@ -168,6 +183,40 @@ object SubtitleDetector {
         return rawFrames
     }
 
+    private fun buildContrastBitmapFromY(img: Image): Bitmap? {
+        if (img.format != ImageFormat.YUV_420_888 || img.planes.isEmpty()) return null
+        val w = img.width
+        val h = img.height
+        if (w <= 0 || h <= 0) return null
+        val step = if (max(w, h) >= 1280) 2 else 1
+        val dw = (w / step).coerceAtLeast(1)
+        val dh = (h / step).coerceAtLeast(1)
+        val yPlane = img.planes[0]
+        val buf = yPlane.buffer.duplicate()
+        val rowStride = yPlane.rowStride
+        val pixelStride = yPlane.pixelStride
+        val pixels = IntArray(dw * dh)
+        val rowBytes = ByteArray(rowStride)
+
+        for (y in 0 until dh) {
+            val pos = (y * step) * rowStride
+            if (pos >= buf.limit()) break
+            buf.position(pos)
+            val toRead = min(rowStride, buf.remaining())
+            if (toRead <= 0) break
+            buf.get(rowBytes, 0, toRead)
+            val rowOffset = y * dw
+            for (x in 0 until dw) {
+                val idx = (x * step) * pixelStride
+                if (idx >= toRead) break
+                val lum = rowBytes[idx].toInt() and 0xFF
+                val boosted = (((lum - 140) * 2.2f) + 128f).toInt().coerceIn(0, 255)
+                pixels[rowOffset + x] = (0xFF shl 24) or (boosted shl 16) or (boosted shl 8) or boosted
+            }
+        }
+        return Bitmap.createBitmap(pixels, dw, dh, Bitmap.Config.ARGB_8888)
+    }
+
     private suspend fun detectWithRecognizers(
         recognizers: List<TextRecognizer>, imageProvider: () -> InputImage, w: Int, h: Int, scanArea: ScanArea
     ): List<GlBox> {
@@ -182,17 +231,18 @@ object SubtitleDetector {
     }
 
     private fun collectRects(text: Text, w: Int, h: Int, scanArea: ScanArea, rects: MutableList<FloatArray>) {
-        val padX = 0.034f
-        val padY = 0.016f
+        val padX = 0.036f
+        val padY = 0.018f
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
-                if (line.text.trim().length < 2) continue
+                val clean = line.text.trim()
+                if (clean.none { it.isLetter() }) continue
                 val boxW = (b.right - b.left).toFloat() / w
                 val boxH = (b.bottom - b.top).toFloat() / h
-                if (boxH > 0.20f || boxW < 0.02f) continue
+                if (boxH > 0.18f || boxW < 0.015f) continue
                 val centerY = (b.top + b.bottom) * 0.5f / h
-                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.52f) continue
+                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.57f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f)
                 val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (b.top.toFloat() / h - padY).coerceIn(0f, 1f)
@@ -273,12 +323,12 @@ object SubtitleDetector {
             val boxes = expanded[idx]
             if (boxes.isEmpty()) null else {
                 val startMs = if (idx == 0 || expanded[idx - 1].isEmpty()) {
-                    if (timeMs <= 350L) 0L else max(0L, timeMs - PRE_ROLL_MS)
+                    if (timeMs <= 400L) 0L else max(0L, timeMs - PRE_ROLL_MS)
                 } else {
                     (rawFrames[idx - 1].first + timeMs) / 2L
                 }
                 val endMs = if (idx == expanded.lastIndex || expanded[idx + 1].isEmpty()) {
-                    if (durationMs > 0L && timeMs >= durationMs - 400L) durationMs + 500L else timeMs + POST_ROLL_MS
+                    if (durationMs > 0L && timeMs >= durationMs - 450L) durationMs + 1000L else timeMs + POST_ROLL_MS
                 } else {
                     (timeMs + rawFrames[idx + 1].first) / 2L
                 }
