@@ -237,10 +237,10 @@ object SubtitleDetector {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
                 val clean = line.text.trim()
-                if (clean.none { it.isLetter() }) continue
+                if (clean.none { it.isLetterOrDigit() }) continue
                 val boxW = (b.right - b.left).toFloat() / w
                 val boxH = (b.bottom - b.top).toFloat() / h
-                if (boxH > 0.18f || boxW < 0.015f) continue
+                if (boxH > 0.18f || boxH < 0.010f || boxW <= 0f) continue
                 val centerY = (b.top + b.bottom) * 0.5f / h
                 if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.57f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f)
