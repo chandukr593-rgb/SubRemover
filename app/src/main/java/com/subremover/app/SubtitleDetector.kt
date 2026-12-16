@@ -33,13 +33,17 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 33_000L
     private const val SAMPLE_STEP_MS = 33L
-    private const val PRE_ROLL_MS = 320L
-    private const val POST_ROLL_MS = 320L
-    private const val MAX_GAP_BRIDGE = 10
+    private const val PRE_ROLL_MS = 380L
+    private const val POST_ROLL_MS = 380L
     private const val MAX_BOXES = 12
 
     suspend fun detectSubtitles(
-        context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, onProgress: (Int) -> Unit
+        context: Context,
+        videoUri: Uri,
+        language: SubtitleLanguage,
+        scanArea: ScanArea,
+        zeroMissMode: Boolean,
+        onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
         val recognizers = when (language) {
             SubtitleLanguage.ALL -> listOf(
@@ -61,7 +65,7 @@ object SubtitleDetector {
             val baseMs = rawFrames.first().first
             val normalized = rawFrames.map { max(0L, it.first - baseMs) to it.second }
             val durationMs = max(normalized.last().first, readDurationUs(context, videoUri) / 1000L)
-            buildSmoothedTimeline(normalized, durationMs)
+            buildSmoothedTimeline(normalized, durationMs, zeroMissMode)
         } finally {
             recognizers.forEach { runCatching { it.close() } }
         }
@@ -188,33 +192,30 @@ object SubtitleDetector {
         val w = img.width
         val h = img.height
         if (w <= 0 || h <= 0) return null
-        val step = if (max(w, h) >= 1280) 2 else 1
-        val dw = (w / step).coerceAtLeast(1)
-        val dh = (h / step).coerceAtLeast(1)
         val yPlane = img.planes[0]
         val buf = yPlane.buffer.duplicate()
         val rowStride = yPlane.rowStride
         val pixelStride = yPlane.pixelStride
-        val pixels = IntArray(dw * dh)
+        val pixels = IntArray(w * h)
         val rowBytes = ByteArray(rowStride)
 
-        for (y in 0 until dh) {
-            val pos = (y * step) * rowStride
+        for (y in 0 until h) {
+            val pos = y * rowStride
             if (pos >= buf.limit()) break
             buf.position(pos)
             val toRead = min(rowStride, buf.remaining())
             if (toRead <= 0) break
             buf.get(rowBytes, 0, toRead)
-            val rowOffset = y * dw
-            for (x in 0 until dw) {
-                val idx = (x * step) * pixelStride
+            val rowOffset = y * w
+            for (x in 0 until w) {
+                val idx = x * pixelStride
                 if (idx >= toRead) break
                 val lum = rowBytes[idx].toInt() and 0xFF
-                val boosted = (((lum - 140) * 2.2f) + 128f).toInt().coerceIn(0, 255)
+                val boosted = (((lum - 135) * 2.4f) + 128f).toInt().coerceIn(0, 255)
                 pixels[rowOffset + x] = (0xFF shl 24) or (boosted shl 16) or (boosted shl 8) or boosted
             }
         }
-        return Bitmap.createBitmap(pixels, dw, dh, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private suspend fun detectWithRecognizers(
@@ -231,18 +232,18 @@ object SubtitleDetector {
     }
 
     private fun collectRects(text: Text, w: Int, h: Int, scanArea: ScanArea, rects: MutableList<FloatArray>) {
-        val padX = 0.036f
-        val padY = 0.018f
+        val padX = 0.038f
+        val padY = 0.020f
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
                 val clean = line.text.trim()
-                if (clean.none { it.isLetterOrDigit() }) continue
+                if (clean.none { it.isLetterOrDigit() || it == '|' || it == '!' }) continue
                 val boxW = (b.right - b.left).toFloat() / w
                 val boxH = (b.bottom - b.top).toFloat() / h
                 if (boxH > 0.18f || boxH < 0.010f || boxW <= 0f) continue
                 val centerY = (b.top + b.bottom) * 0.5f / h
-                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.57f) continue
+                if (scanArea == ScanArea.BOTTOM_HALF && centerY < 0.55f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f)
                 val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (b.top.toFloat() / h - padY).coerceIn(0f, 1f)
@@ -261,7 +262,7 @@ object SubtitleDetector {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
                 val hGap = max(curr[0], prev[0]) - min(curr[2], prev[2])
-                if (vOv / minH > 0.55f && hGap <= 0.028f) {
+                if (vOv / minH > 0.50f && hGap <= 0.035f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -277,7 +278,7 @@ object SubtitleDetector {
                 val hOv = min(prev[2], curr[2]) - max(prev[0], curr[0])
                 val minW = min(prev[2] - prev[0], curr[2] - curr[0]).coerceAtLeast(0.001f)
                 val vGap = max(curr[1], prev[1]) - min(curr[3], prev[3])
-                if (hOv / minW > 0.45f && vGap <= 0.015f) {
+                if (hOv / minW > 0.40f && vGap <= 0.018f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -288,47 +289,70 @@ object SubtitleDetector {
         return blockMerged
     }
 
-    private fun buildSmoothedTimeline(rawFrames: List<Pair<Long, List<GlBox>>>, durationMs: Long): List<TimedBoxes> {
+    private fun buildSmoothedTimeline(
+        rawFrames: List<Pair<Long, List<GlBox>>>,
+        durationMs: Long,
+        zeroMissMode: Boolean
+    ): List<TimedBoxes> {
         if (rawFrames.isEmpty()) return emptyList()
+        val maxGap = if (zeroMissMode) 14 else 8
+        val window = if (zeroMissMode) 4 else 2
+
         val smoothed = rawFrames.map { it.second }.toMutableList()
         for (i in smoothed.indices) {
             if (smoothed[i].isNotEmpty()) {
                 var end = i + 1
-                while (end < smoothed.size && smoothed[end].isEmpty() && (end - i) <= MAX_GAP_BRIDGE) end++
+                while (end < smoothed.size && smoothed[end].isEmpty() && (end - i) <= maxGap) end++
                 if (end < smoothed.size && smoothed[end].isNotEmpty() && end > i + 1) {
                     for (k in (i + 1) until end) smoothed[k] = smoothed[i]
                 }
             }
         }
+
         val expanded = MutableList(smoothed.size) { idx ->
-            smoothed[idx].map { base ->
+            val frameBoxes = mutableListOf<GlBox>()
+            for (base in smoothed[idx]) {
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val baseH = (t - b).coerceAtLeast(0.001f)
                 val baseW = (r - l).coerceAtLeast(0.001f)
-                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
+                for (j in max(0, idx - window)..min(smoothed.size - 1, idx + window)) {
                     for (o in smoothed[j]) {
                         val vOv = min(t, o.top) - max(b, o.bottom)
                         val hOv = min(r, o.right) - max(l, o.left)
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if (vOv / minH > 0.55f && hOv / minW > 0.30f) {
+                        if (vOv / minH > 0.50f && (hOv / minW > 0.20f || zeroMissMode)) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
                 }
-                GlBox(l, b, r, t)
+                frameBoxes.add(GlBox(l, b, r, t))
             }
+            if (zeroMissMode) {
+                for (j in max(0, idx - 3)..min(smoothed.size - 1, idx + 3)) {
+                    for (o in smoothed[j]) {
+                        val overlapsExisting = frameBoxes.any { ex ->
+                            val vOv = min(ex.top, o.top) - max(ex.bottom, o.bottom)
+                            val hOv = min(ex.right, o.right) - max(ex.left, o.left)
+                            vOv > 0f && hOv > 0f
+                        }
+                        if (!overlapsExisting && frameBoxes.size < MAX_BOXES) frameBoxes.add(o)
+                    }
+                }
+            }
+            frameBoxes.distinct().take(MAX_BOXES)
         }
+
         return rawFrames.mapIndexedNotNull { idx, (timeMs, _) ->
             val boxes = expanded[idx]
             if (boxes.isEmpty()) null else {
                 val startMs = if (idx == 0 || expanded[idx - 1].isEmpty()) {
-                    if (timeMs <= 400L) 0L else max(0L, timeMs - PRE_ROLL_MS)
+                    if (timeMs <= 450L) 0L else max(0L, timeMs - PRE_ROLL_MS)
                 } else {
                     (rawFrames[idx - 1].first + timeMs) / 2L
                 }
                 val endMs = if (idx == expanded.lastIndex || expanded[idx + 1].isEmpty()) {
-                    if (durationMs > 0L && timeMs >= durationMs - 450L) durationMs + 1000L else timeMs + POST_ROLL_MS
+                    if (durationMs > 0L && timeMs >= durationMs - 500L) durationMs + 1000L else timeMs + POST_ROLL_MS
                 } else {
                     (timeMs + rawFrames[idx + 1].first) / 2L
                 }
