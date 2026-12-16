@@ -1,16 +1,13 @@
 package com.subremover.app
 
 import android.content.Context
-import android.graphics.SurfaceTexture
-import android.media.MediaCodec
-import android.media.MediaExtractor
-import android.media.MediaFormat
-import android.opengl.GLES11Ext
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.opengl.GLES20
-import android.opengl.Matrix
-import android.os.Handler
-import android.os.HandlerThread
-import android.view.Surface
+import android.opengl.GLUtils
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
@@ -19,51 +16,103 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
-import java.io.File
 import kotlin.math.max
 import kotlin.math.min
+
+enum class NamePosition { AUTO, LEFT, RIGHT, UP, DOWN }
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class SubtitleRemovalEffect(
     private val timeline: List<TimedBoxes>,
     private val seamlessMode: Boolean,
-    private val overlayFile: File? = null,
-    private val moveFourCorners: Boolean = true
+    private val channelName: String = "",
+    private val nameDurationSec: Int = 5,
+    private val namePosition: NamePosition = NamePosition.AUTO,
+    private val videoDurationSec: Float = 0f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, overlayFile, moveFourCorners)
+        return SubtitleShaderProgram(
+            useHdr = useHdr,
+            timeline = timeline,
+            seamlessMode = seamlessMode,
+            channelName = channelName.trim(),
+            nameDurationSec = nameDurationSec.coerceIn(1, 60),
+            namePosition = namePosition,
+            videoDurationSec = videoDurationSec
+        )
     }
 
     private class SubtitleShaderProgram(
         useHdr: Boolean,
         private val timeline: List<TimedBoxes>,
         private val seamlessMode: Boolean,
-        overlayFile: File?,
-        private val moveFourCorners: Boolean
+        channelName: String,
+        private val nameDurationSec: Int,
+        private val namePosition: NamePosition,
+        private val videoDurationSec: Float
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
-        private val overlayDecoder: OverlayVideoDecoder?
+        private var textTexId = 0
+        private var textBmpW = 1
+        private var textBmpH = 1
+        private var hasTextOverlay = false
         private var inputWidth = 1
         private var inputHeight = 1
         private var hintIdx = 0
 
         init {
-            overlayDecoder = if (overlayFile != null && overlayFile.exists() && overlayFile.length() > 0L) {
-                runCatching { OverlayVideoDecoder(overlayFile) }.getOrNull()
-            } else null
-
+            if (channelName.isNotEmpty()) {
+                val created = runCatching { createTextTexture(channelName) }.getOrNull()
+                if (created != null && created.first != 0) {
+                    textTexId = created.first
+                    textBmpW = created.second
+                    textBmpH = created.third
+                    hasTextOverlay = true
+                }
+            }
             try {
-                glProgram = if (overlayDecoder != null) {
-                    GlProgram(VERTEX_SHADER, FRAGMENT_SHADER_WITH_OVERLAY)
+                glProgram = if (hasTextOverlay) {
+                    GlProgram(VERTEX_SHADER, FRAGMENT_SHADER_WITH_TEXT)
                 } else {
                     GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 }
             } catch (e: GlUtil.GlException) {
-                overlayDecoder?.release()
+                if (textTexId != 0) GLES20.glDeleteTextures(1, intArrayOf(textTexId), 0)
                 throw VideoFrameProcessingException(e)
             }
+        }
+
+        private fun createTextTexture(text: String): Triple<Int, Int, Int> {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(215, 255, 255, 255)
+                textSize = 44f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                setShadowLayer(4f, 1.5f, 1.5f, Color.argb(180, 0, 0, 0))
+            }
+            val pad = 16
+            val textW = paint.measureText(text).toInt().coerceAtLeast(1)
+            val fm = paint.fontMetrics
+            val textH = (fm.descent - fm.ascent).toInt().coerceAtLeast(1)
+            val bmpW = textW + pad * 2
+            val bmpH = textH + pad * 2
+            val bmp = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            canvas.drawColor(Color.TRANSPARENT)
+            canvas.drawText(text, pad.toFloat(), pad - fm.ascent, paint)
+
+            val texIds = IntArray(1)
+            GLES20.glGenTextures(1, texIds, 0)
+            val texId = texIds[0]
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            bmp.recycle()
+            return Triple(texId, bmpW, bmpH)
         }
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
@@ -87,15 +136,11 @@ class SubtitleRemovalEffect(
                     glProgram.setFloatsUniform("uBox$i", arr)
                 }
 
-                if (overlayDecoder != null) {
-                    overlayDecoder.advanceTo(presentationTimeUs)
-                    val texAspect = inputWidth.toFloat() / max(1, inputHeight).toFloat()
-                    glProgram.setSamplerTexIdUniform("uOverlaySampler", overlayDecoder.texId, 1)
-                    glProgram.setFloatsUniform("uOverlayMatrix", overlayDecoder.stMatrix)
-                    glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000f)
-                    glProgram.setFloatUniform("uTexAspect", texAspect)
-                    glProgram.setFloatUniform("uOverlayAspect", overlayDecoder.aspectRatio)
-                    glProgram.setIntUniform("uMoveCorners", if (moveFourCorners) 1 else 0)
+                if (hasTextOverlay) {
+                    val (rect, alpha) = computeNameRectAndAlpha(presentationTimeUs / 1_000_000f)
+                    glProgram.setSamplerTexIdUniform("uNameSampler", textTexId, 1)
+                    glProgram.setFloatsUniform("uNameRect", rect)
+                    glProgram.setFloatUniform("uNameAlpha", alpha)
                 }
 
                 glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
@@ -104,6 +149,67 @@ class SubtitleRemovalEffect(
             } catch (e: GlUtil.GlException) {
                 throw VideoFrameProcessingException(e)
             }
+        }
+
+        private fun computeNameRectAndAlpha(timeSec: Float): Pair<FloatArray, Float> {
+            val slotLen = nameDurationSec.toFloat()
+            val startDelay = if (videoDurationSec > 0f && videoDurationSec <= slotLen + 2.5f) 0.8f else 3.0f
+            if (timeSec < startDelay) return floatArrayOf(0f, 0f, 0f, 0f) to 0f
+
+            val targetPxH = (min(inputWidth, inputHeight) * 0.042f).coerceIn(22f, 96f)
+            val bmpAspect = textBmpW.toFloat() / max(1, textBmpH).toFloat()
+            var boxH = targetPxH / max(1, inputHeight).toFloat()
+            var boxW = (targetPxH * bmpAspect) / max(1, inputWidth).toFloat()
+            if (boxW > 0.72f) {
+                val s = 0.72f / boxW
+                boxW *= s
+                boxH *= s
+            }
+
+            val m = 0.04f
+            val localT = timeSec - startDelay
+            val posSlot: NamePosition
+            val alpha: Float
+
+            if (namePosition == NamePosition.AUTO) {
+                val cycleT = localT % (slotLen * 4f)
+                val idx = (cycleT / slotLen).toInt().coerceIn(0, 3)
+                val inSlotT = cycleT - idx * slotLen
+                alpha = min(inSlotT / 0.35f, (slotLen - inSlotT) / 0.35f).coerceIn(0f, 1f)
+                posSlot = when (idx) {
+                    0 -> NamePosition.LEFT
+                    1 -> NamePosition.UP
+                    2 -> NamePosition.RIGHT
+                    else -> NamePosition.DOWN
+                }
+            } else {
+                if (localT > slotLen) return floatArrayOf(0f, 0f, 0f, 0f) to 0f
+                alpha = min(localT / 0.35f, (slotLen - localT) / 0.35f).coerceIn(0f, 1f)
+                posSlot = namePosition
+            }
+
+            val boxX: Float
+            val boxY: Float
+            when (posSlot) {
+                NamePosition.LEFT -> {
+                    boxX = m
+                    boxY = (0.5f - boxH * 0.5f).coerceIn(m, 1f - m - boxH)
+                }
+                NamePosition.RIGHT -> {
+                    boxX = (1f - m - boxW).coerceAtLeast(m)
+                    boxY = (0.5f - boxH * 0.5f).coerceIn(m, 1f - m - boxH)
+                }
+                NamePosition.UP -> {
+                    boxX = (0.5f - boxW * 0.5f).coerceIn(m, 1f - m - boxW)
+                    boxY = (1f - m - boxH).coerceAtLeast(m)
+                }
+                else -> {
+                    boxX = (0.5f - boxW * 0.5f).coerceIn(m, 1f - m - boxW)
+                    boxY = m
+                }
+            }
+
+            return floatArrayOf(boxX, boxY, boxW, boxH) to alpha
         }
 
         private fun findBoxesForTime(timeMs: Long): List<GlBox> {
@@ -127,125 +233,8 @@ class SubtitleRemovalEffect(
 
         override fun release() {
             super.release()
-            overlayDecoder?.release()
+            if (textTexId != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(textTexId), 0) }
             try { glProgram.delete() } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
-        }
-    }
-
-    private class OverlayVideoDecoder(file: File) {
-        val texId: Int = GlUtil.createExternalTexture()
-        val stMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
-        val aspectRatio: Float
-
-        private val thread = HandlerThread("OverlayVideoThread").apply { start() }
-        private val frameLock = Object()
-        @Volatile private var frameAvailable = false
-        private val surfaceTexture: SurfaceTexture
-        private val surface: Surface
-        private val extractor = MediaExtractor()
-        private val codec: MediaCodec
-        private val info = MediaCodec.BufferInfo()
-        private var inputDone = false
-        private var loopBaseUs = 0L
-        private var lastLocalPtsUs = -1L
-
-        init {
-            extractor.setDataSource(file.absolutePath)
-            var trackIdx = -1
-            var format: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val f = extractor.getTrackFormat(i)
-                if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
-                    trackIdx = i; format = f; break
-                }
-            }
-            require(trackIdx >= 0 && format != null) { "No video track in overlay" }
-            extractor.selectTrack(trackIdx)
-
-            val rawW = format.getInteger(MediaFormat.KEY_WIDTH)
-            val rawH = format.getInteger(MediaFormat.KEY_HEIGHT)
-            val rot = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
-            val uw = if (rot == 90 || rot == 270) rawH else rawW
-            val uh = if (rot == 90 || rot == 270) rawW else rawH
-            aspectRatio = uw.toFloat() / max(1, uh).toFloat()
-
-            surfaceTexture = SurfaceTexture(texId).apply {
-                setOnFrameAvailableListener({
-                    synchronized(frameLock) {
-                        frameAvailable = true
-                        frameLock.notifyAll()
-                    }
-                }, Handler(thread.looper))
-            }
-            surface = Surface(surfaceTexture)
-            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
-            codec.configure(format, surface, null, 0)
-            codec.start()
-        }
-
-        fun advanceTo(targetTimeUs: Long) {
-            var localTargetUs = max(0L, targetTimeUs - loopBaseUs)
-            var guard = 0
-            while (lastLocalPtsUs < localTargetUs && guard < 120) {
-                guard++
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(2_000L)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)!!
-                        val size = extractor.readSampleData(buf, 0)
-                        if (size < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
-                    }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
-                if (outIdx >= 0) {
-                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    val pts = info.presentationTimeUs
-                    val shouldRender = info.size > 0 && (pts >= localTargetUs - 25_000L || lastLocalPtsUs < 0L)
-                    if (shouldRender) {
-                        synchronized(frameLock) { frameAvailable = false }
-                        codec.releaseOutputBuffer(outIdx, true)
-                        synchronized(frameLock) {
-                            val deadline = System.currentTimeMillis() + 120L
-                            while (!frameAvailable && System.currentTimeMillis() < deadline) {
-                                frameLock.wait(15L)
-                            }
-                        }
-                        runCatching {
-                            surfaceTexture.updateTexImage()
-                            surfaceTexture.getTransformMatrix(stMatrix)
-                        }
-                        lastLocalPtsUs = pts
-                    } else {
-                        codec.releaseOutputBuffer(outIdx, false)
-                        if (info.size > 0) lastLocalPtsUs = pts
-                    }
-                    if (isEos) {
-                        extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                        codec.flush()
-                        inputDone = false
-                        loopBaseUs = targetTimeUs
-                        lastLocalPtsUs = -1L
-                        localTargetUs = 0L
-                        break
-                    }
-                }
-            }
-        }
-
-        fun release() {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
-            runCatching { extractor.release() }
-            runCatching { surface.release() }
-            runCatching { surfaceTexture.release() }
-            runCatching { thread.quitSafely() }
-            runCatching { GLES20.glDeleteTextures(1, intArrayOf(texId), 0) }
         }
     }
 
@@ -372,17 +361,13 @@ class SubtitleRemovalEffect(
             }
         """
 
-        private const val FRAGMENT_SHADER_WITH_OVERLAY = """
+        private const val FRAGMENT_SHADER_WITH_TEXT = """
             #version 100
-            #extension GL_OES_EGL_image_external : require
             precision highp float;
             uniform sampler2D uTexSampler;
-            uniform samplerExternalOES uOverlaySampler;
-            uniform mat4 uOverlayMatrix;
-            uniform float uTimeSec;
-            uniform float uTexAspect;
-            uniform float uOverlayAspect;
-            uniform int uMoveCorners;
+            uniform sampler2D uNameSampler;
+            uniform vec4 uNameRect;
+            uniform float uNameAlpha;
             uniform vec2 uTexSize;
             uniform int uSeamless;
             uniform int uBoxCount;
@@ -396,48 +381,15 @@ class SubtitleRemovalEffect(
                 vec4 orig = texture2D(uTexSampler, uv);
                 vec3 baseRgb = computeSubRemovedRgb(uv, orig);
 
-                float boxW = 1.0;
-                float boxH = 1.0;
-                float boxX = 0.0;
-                float boxY = 0.0;
-
-                if (uMoveCorners == 1) {
-                    boxW = 0.36;
-                    boxH = boxW * (uTexAspect / max(uOverlayAspect, 0.1));
-                    if (boxH > 0.32) {
-                        boxH = 0.32;
-                        boxW = boxH * (uOverlayAspect / max(uTexAspect, 0.1));
-                    }
-                    float m = 0.04;
-                    float maxX = max(m, 1.0 - m - boxW);
-                    float maxY = max(m, 1.0 - m - boxH);
-                    float p = fract(uTimeSec / 16.0) * 4.0;
-                    if (p < 1.0) {
-                        float t = smoothstep(0.55, 0.95, p);
-                        boxX = mix(m, maxX, t);
-                        boxY = maxY;
-                    } else if (p < 2.0) {
-                        float t = smoothstep(1.55, 1.95, p);
-                        boxX = maxX;
-                        boxY = mix(maxY, m, t);
-                    } else if (p < 3.0) {
-                        float t = smoothstep(2.55, 2.95, p);
-                        boxX = mix(maxX, m, t);
-                        boxY = m;
-                    } else {
-                        float t = smoothstep(3.55, 3.95, p);
-                        boxX = m;
-                        boxY = mix(m, maxY, t);
-                    }
-                }
-
-                if (uv.x >= boxX && uv.x <= boxX + boxW && uv.y >= boxY && uv.y <= boxY + boxH) {
-                    vec2 localUv = vec2((uv.x - boxX) / boxW, (uv.y - boxY) / boxH);
-                    vec4 mappedUv = uOverlayMatrix * vec4(localUv, 0.0, 1.0);
-                    vec4 ov = texture2D(uOverlaySampler, clamp(mappedUv.xy, 0.0, 1.0));
-                    float ovLuma = max(ov.r, max(ov.g, ov.b));
-                    float ovAlpha = smoothstep(0.08, 0.26, ovLuma);
-                    baseRgb = mix(baseRgb, ov.rgb, ovAlpha);
+                if (uNameAlpha > 0.001 &&
+                    uv.x >= uNameRect.x && uv.x <= uNameRect.x + uNameRect.z &&
+                    uv.y >= uNameRect.y && uv.y <= uNameRect.y + uNameRect.w) {
+                    vec2 tUv = vec2(
+                        (uv.x - uNameRect.x) / uNameRect.z,
+                        1.0 - (uv.y - uNameRect.y) / uNameRect.w
+                    );
+                    vec4 tx = texture2D(uNameSampler, clamp(tUv, 0.0, 1.0));
+                    baseRgb = baseRgb * (1.0 - tx.a * uNameAlpha) + tx.rgb * uNameAlpha;
                 }
 
                 gl_FragColor = vec4(baseRgb, orig.a);
