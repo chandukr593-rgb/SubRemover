@@ -7,13 +7,13 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,10 +26,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,7 +43,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SubRemoverScreen() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val processState by VideoProcessService.state.collectAsState()
 
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
@@ -56,45 +51,11 @@ fun SubRemoverScreen() {
     var seamlessMode by remember { mutableStateOf(true) }
     var zeroMissMode by remember { mutableStateOf(true) }
 
-    var overlayName by remember {
-        mutableStateOf(
-            if (VideoProcessService.getSavedOverlayFile(context).exists()) {
-                prefs.getString("overlay_name", "channel_overlay.mp4")
-            } else null
-        )
-    }
-    var useOverlay by remember { mutableStateOf(prefs.getBoolean("use_overlay", true)) }
-    var moveFourCorners by remember { mutableStateOf(prefs.getBoolean("move_corners", true)) }
-    var savingOverlay by remember { mutableStateOf(false) }
-
-    val overlayPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            savingOverlay = true
-            scope.launch(Dispatchers.IO) {
-                val name = queryDisplayName(context, uri)
-                val dest = VideoProcessService.getSavedOverlayFile(context)
-                val tmp = File(context.filesDir, "channel_overlay.tmp")
-                val ok = runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        tmp.outputStream().use { output -> input.copyTo(output) }
-                    } != null
-                }.getOrDefault(false)
-                if (ok && tmp.length() > 0L) {
-                    if (dest.exists()) dest.delete()
-                    tmp.renameTo(dest)
-                    prefs.edit().putString("overlay_name", name).putBoolean("use_overlay", true).apply()
-                    withContext(Dispatchers.Main) {
-                        overlayName = name
-                        useOverlay = true
-                    }
-                } else {
-                    tmp.delete()
-                }
-                withContext(Dispatchers.Main) { savingOverlay = false }
-            }
-        }
+    var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
+    var nameDurationSec by remember { mutableStateOf(prefs.getInt("name_duration_sec", 5)) }
+    var namePosition by remember {
+        val saved = prefs.getString("name_position", NamePosition.AUTO.name) ?: NamePosition.AUTO.name
+        mutableStateOf(runCatching { NamePosition.valueOf(saved) }.getOrDefault(NamePosition.AUTO))
     }
 
     val videoPicker = rememberLauncherForActivityResult(
@@ -108,8 +69,9 @@ fun SubRemoverScreen() {
                 scanArea = selectedScanArea,
                 seamlessMode = seamlessMode,
                 zeroMissMode = zeroMissMode,
-                useOverlay = useOverlay && overlayName != null,
-                moveFourCorners = moveFourCorners
+                channelName = channelName.trim(),
+                nameDurationSec = nameDurationSec,
+                namePosition = namePosition
             )
         }
     }
@@ -131,14 +93,106 @@ fun SubRemoverScreen() {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(
-            text = "100% Free & Offline • Subtitle Remove + Channel Watermark",
+            text = "100% Free & Offline • Subtitle Remove + Channel Name",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        Card(modifier = Modifier.fillMaxWidth(0.92f).align(Alignment.Start)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Channel Name (3s baad aayega)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    if (channelName.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                if (!processState.isProcessing) {
+                                    channelName = ""
+                                    prefs.edit().remove("channel_name").apply()
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(28.dp)
+                        ) {
+                            Text("Delete", fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = channelName,
+                    onValueChange = {
+                        if (!processState.isProcessing && it.length <= 40) {
+                            channelName = it
+                            prefs.edit().putString("channel_name", it).apply()
+                        }
+                    },
+                    enabled = !processState.isProcessing,
+                    singleLine = true,
+                    placeholder = { Text("Channel naam likhein...", fontSize = 13.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Time:", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    OutlinedButton(
+                        onClick = {
+                            if (!processState.isProcessing && nameDurationSec > 1) {
+                                nameDurationSec -= 1
+                                prefs.edit().putInt("name_duration_sec", nameDurationSec).apply()
+                            }
+                        },
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(30.dp)
+                    ) { Text("-") }
+                    Text("${nameDurationSec}s", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(
+                        onClick = {
+                            if (!processState.isProcessing && nameDurationSec < 30) {
+                                nameDurationSec += 1
+                                prefs.edit().putInt("name_duration_sec", nameDurationSec).apply()
+                            }
+                        },
+                        contentPadding = PaddingValues(0.dp),
+                        modifier = Modifier.size(30.dp)
+                    ) { Text("+") }
+                }
+
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        NamePosition.AUTO to "Auto (L/U/R/D)",
+                        NamePosition.LEFT to "Left",
+                        NamePosition.RIGHT to "Right",
+                        NamePosition.UP to "Up",
+                        NamePosition.DOWN to "Down"
+                    ).forEach { (pos, label) ->
+                        FilterChip(
+                            selected = namePosition == pos,
+                            onClick = {
+                                if (!processState.isProcessing) {
+                                    namePosition = pos
+                                    prefs.edit().putString("name_position", pos.name).apply()
+                                }
+                            },
+                            label = { Text(label, fontSize = 12.sp) }
+                        )
+                    }
+                }
+            }
+        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -205,82 +259,17 @@ fun SubRemoverScreen() {
             }
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("YouTube Channel Video (Black Screen):", fontWeight = FontWeight.SemiBold)
-                Text(
-                    text = if (savingOverlay) "Video app me save ho raha hai..."
-                    else if (overlayName != null) "Uploaded: $overlayName"
-                    else "Abhi koi black-screen video upload nahi hai",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            overlayPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                            )
-                        },
-                        enabled = !processState.isProcessing && !savingOverlay,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text(if (overlayName == null) "Upload Clip" else "Change Clip")
-                    }
-
-                    if (overlayName != null) {
-                        OutlinedButton(
-                            onClick = {
-                                VideoProcessService.getSavedOverlayFile(context).delete()
-                                prefs.edit().remove("overlay_name").apply()
-                                overlayName = null
-                            },
-                            enabled = !processState.isProcessing && !savingOverlay
-                        ) {
-                            Text("Delete")
-                        }
-                    }
-                }
-
-                if (overlayName != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        FilterChip(
-                            selected = useOverlay,
-                            onClick = {
-                                if (!processState.isProcessing) {
-                                    useOverlay = !useOverlay
-                                    prefs.edit().putBoolean("use_overlay", useOverlay).apply()
-                                }
-                            },
-                            label = { Text(if (useOverlay) "Overlay: ON" else "Overlay: OFF") }
-                        )
-                        FilterChip(
-                            selected = moveFourCorners,
-                            onClick = {
-                                if (!processState.isProcessing) {
-                                    moveFourCorners = !moveFourCorners
-                                    prefs.edit().putBoolean("move_corners", moveFourCorners).apply()
-                                }
-                            },
-                            label = { Text(if (moveFourCorners) "4-Corner Move: ON" else "Fixed Position") }
-                        )
-                    }
-                }
-            }
-        }
-
         Button(
             onClick = {
                 val needed = requiredPermissions(context)
                 if (needed.isEmpty()) launchFastPicker() else permissionLauncher.launch(needed)
             },
-            enabled = !processState.isProcessing && !savingOverlay,
+            enabled = !processState.isProcessing,
             modifier = Modifier.fillMaxWidth().height(54.dp)
         ) {
             Text(
                 if (processState.isProcessing) "Background me chal raha hai..."
-                else "Gallery se Main Video Chunein"
+                else "Gallery se Video Chunein"
             )
         }
 
@@ -337,16 +326,6 @@ fun SubRemoverScreen() {
             Text("Background Speed Boost: Battery -> Unrestricted karein")
         }
     }
-}
-
-private fun queryDisplayName(context: Context, uri: Uri): String {
-    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) {
-            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (idx >= 0) return c.getString(idx) ?: "channel_overlay.mp4"
-        }
-    }
-    return "channel_overlay.mp4"
 }
 
 private fun requiredPermissions(context: Context): Array<String> {
