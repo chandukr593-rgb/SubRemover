@@ -61,15 +61,28 @@ class VideoProcessService : Service() {
                 val lang = runCatching { SubtitleLanguage.valueOf(intent.getStringExtra(EXTRA_LANG) ?: "") }.getOrDefault(SubtitleLanguage.ALL)
                 val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.BOTTOM_HALF)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
+                val zeroMiss = intent.getBooleanExtra(EXTRA_ZERO_MISS, true)
+                val useOverlay = intent.getBooleanExtra(EXTRA_USE_OVERLAY, false)
+                val moveCorners = intent.getBooleanExtra(EXTRA_MOVE_CORNERS, true)
                 startFg("1/2 Subtitles scan ho rahe hain...", 0)
                 activeJob?.cancel()
-                activeJob = serviceScope.launch { runPipeline(uri, lang, area, seamless) }
+                activeJob = serviceScope.launch {
+                    runPipeline(uri, lang, area, seamless, zeroMiss, useOverlay, moveCorners)
+                }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runPipeline(uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean) {
+    private suspend fun runPipeline(
+        uri: Uri,
+        lang: SubtitleLanguage,
+        area: ScanArea,
+        seamless: Boolean,
+        zeroMiss: Boolean,
+        useOverlay: Boolean,
+        moveCorners: Boolean
+    ) {
         val pm = getSystemService(PowerManager::class.java)
         val wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SubRemover::WorkLock")
         wakeLock.acquire(30 * 60 * 1000L)
@@ -77,11 +90,12 @@ class VideoProcessService : Service() {
         try {
             lastNotifPct = -1
             _state.value = ProcessState(true, "1/2 Subtitles scan ho rahe hain...", 0, null)
-            val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area) { pct ->
+            val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area, zeroMiss) { pct ->
                 _state.value = _state.value.copy(progress = pct)
                 updateNotifThrottled("1/2 Subtitles scan ho rahe hain... ($pct%)", pct)
             }
-            if (timeline.isEmpty()) {
+            val overlayFile = if (useOverlay) getSavedOverlayFile(applicationContext).takeIf { it.exists() } else null
+            if (timeline.isEmpty() && overlayFile == null) {
                 _state.value = ProcessState(false, "Koi subtitle nahi mila!", 0, "Language ya Full Screen try karein.")
                 showDoneNotif("SubRemover • Koi Subtitle Nahi Mila", "Is video me subtitle detect nahi hua.")
                 return
@@ -90,7 +104,7 @@ class VideoProcessService : Service() {
             _state.value = ProcessState(true, "2/2 HD Video export ho raha hai...", 0, null)
             updateNotifThrottled("2/2 HD Video ban raha hai... (0%)", 0)
             tempOut = File(cacheDir, "subremoved_${System.currentTimeMillis()}.mp4")
-            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless) { pct ->
+            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless, overlayFile, moveCorners) { pct ->
                 _state.value = _state.value.copy(progress = pct)
                 updateNotifThrottled("2/2 HD Video ban raha hai... ($pct%)", pct)
             }
@@ -163,14 +177,22 @@ class VideoProcessService : Service() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun exportHighQuality(
-        ctx: Context, inputUri: Uri, outFile: File, timeline: List<TimedBoxes>, seamless: Boolean, onProgress: (Int) -> Unit
+        ctx: Context,
+        inputUri: Uri,
+        outFile: File,
+        timeline: List<TimedBoxes>,
+        seamless: Boolean,
+        overlayFile: File?,
+        moveCorners: Boolean,
+        onProgress: (Int) -> Unit
     ) = withContext(Dispatchers.Main) {
         val bitrate = (readBitrate(ctx, inputUri) * 1.2f).toInt().coerceIn(4_000_000, 18_000_000)
         val encFactory = DefaultEncoderFactory.Builder(ctx)
             .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
             .setEnableFallback(true).build()
         val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
-            .setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless)))).build()
+            .setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless, overlayFile, moveCorners))))
+            .build()
         suspendCancellableCoroutine<Unit> { cont ->
             var poll: Job? = null
             val transformer = Transformer.Builder(ctx).setEncoderFactory(encFactory).addListener(object : Transformer.Listener {
@@ -218,6 +240,9 @@ class VideoProcessService : Service() {
         const val EXTRA_LANG = "extra_lang"
         const val EXTRA_AREA = "extra_area"
         const val EXTRA_SEAMLESS = "extra_seamless"
+        const val EXTRA_ZERO_MISS = "extra_zero_miss"
+        const val EXTRA_USE_OVERLAY = "extra_use_overlay"
+        const val EXTRA_MOVE_CORNERS = "extra_move_corners"
         private const val CH_PROG = "subremover_progress"
         private const val CH_DONE = "subremover_done"
         private const val ID_PROG = 1001
@@ -225,10 +250,28 @@ class VideoProcessService : Service() {
         private val _state = MutableStateFlow(ProcessState())
         val state: StateFlow<ProcessState> = _state.asStateFlow()
 
-        fun startProcessing(context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, seamlessMode: Boolean) {
+        fun getSavedOverlayFile(context: Context): File = File(context.filesDir, "channel_overlay.mp4")
+
+        fun startProcessing(
+            context: Context,
+            videoUri: Uri,
+            language: SubtitleLanguage,
+            scanArea: ScanArea,
+            seamlessMode: Boolean,
+            zeroMissMode: Boolean,
+            useOverlay: Boolean,
+            moveFourCorners: Boolean
+        ) {
             val intent = Intent(context, VideoProcessService::class.java).apply {
-                action = ACTION_START; data = videoUri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(EXTRA_LANG, language.name); putExtra(EXTRA_AREA, scanArea.name); putExtra(EXTRA_SEAMLESS, seamlessMode)
+                action = ACTION_START
+                data = videoUri
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(EXTRA_LANG, language.name)
+                putExtra(EXTRA_AREA, scanArea.name)
+                putExtra(EXTRA_SEAMLESS, seamlessMode)
+                putExtra(EXTRA_ZERO_MISS, zeroMissMode)
+                putExtra(EXTRA_USE_OVERLAY, useOverlay)
+                putExtra(EXTRA_MOVE_CORNERS, moveFourCorners)
             }
             ContextCompat.startForegroundService(context, intent)
         }
