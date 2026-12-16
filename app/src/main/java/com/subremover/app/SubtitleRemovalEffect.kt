@@ -1,7 +1,16 @@
 package com.subremover.app
 
 import android.content.Context
+import android.graphics.SurfaceTexture
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.opengl.GLES11Ext
 import android.opengl.GLES20
+import android.opengl.Matrix
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
@@ -10,32 +19,49 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
 import androidx.media3.effect.GlShaderProgram
+import java.io.File
+import kotlin.math.max
+import kotlin.math.min
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class SubtitleRemovalEffect(
     private val timeline: List<TimedBoxes>,
-    private val seamlessMode: Boolean
+    private val seamlessMode: Boolean,
+    private val overlayFile: File? = null,
+    private val moveFourCorners: Boolean = true
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return SubtitleShaderProgram(useHdr, timeline, seamlessMode)
+        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, overlayFile, moveFourCorners)
     }
 
     private class SubtitleShaderProgram(
         useHdr: Boolean,
         private val timeline: List<TimedBoxes>,
-        private val seamlessMode: Boolean
+        private val seamlessMode: Boolean,
+        overlayFile: File?,
+        private val moveFourCorners: Boolean
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
+        private val overlayDecoder: OverlayVideoDecoder?
         private var inputWidth = 1
         private var inputHeight = 1
         private var hintIdx = 0
 
         init {
+            overlayDecoder = if (overlayFile != null && overlayFile.exists() && overlayFile.length() > 0L) {
+                runCatching { OverlayVideoDecoder(overlayFile) }.getOrNull()
+            } else null
+
             try {
-                glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+                glProgram = if (overlayDecoder != null) {
+                    GlProgram(VERTEX_SHADER, FRAGMENT_SHADER_WITH_OVERLAY)
+                } else {
+                    GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+                }
             } catch (e: GlUtil.GlException) {
+                overlayDecoder?.release()
                 throw VideoFrameProcessingException(e)
             }
         }
@@ -60,6 +86,18 @@ class SubtitleRemovalEffect(
                     val arr = if (b != null) floatArrayOf(b.left, b.bottom, b.right, b.top) else floatArrayOf(0f, 0f, 0f, 0f)
                     glProgram.setFloatsUniform("uBox$i", arr)
                 }
+
+                if (overlayDecoder != null) {
+                    overlayDecoder.advanceTo(presentationTimeUs)
+                    val texAspect = inputWidth.toFloat() / max(1, inputHeight).toFloat()
+                    glProgram.setSamplerTexIdUniform("uOverlaySampler", overlayDecoder.texId, 1)
+                    glProgram.setFloatsUniform("uOverlayMatrix", overlayDecoder.stMatrix)
+                    glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000f)
+                    glProgram.setFloatUniform("uTexAspect", texAspect)
+                    glProgram.setFloatUniform("uOverlayAspect", overlayDecoder.aspectRatio)
+                    glProgram.setIntUniform("uMoveCorners", if (moveFourCorners) 1 else 0)
+                }
+
                 glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
                 glProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -89,7 +127,125 @@ class SubtitleRemovalEffect(
 
         override fun release() {
             super.release()
+            overlayDecoder?.release()
             try { glProgram.delete() } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
+        }
+    }
+
+    private class OverlayVideoDecoder(file: File) {
+        val texId: Int = GlUtil.createExternalTexture()
+        val stMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
+        val aspectRatio: Float
+
+        private val thread = HandlerThread("OverlayVideoThread").apply { start() }
+        private val frameLock = Object()
+        @Volatile private var frameAvailable = false
+        private val surfaceTexture: SurfaceTexture
+        private val surface: Surface
+        private val extractor = MediaExtractor()
+        private val codec: MediaCodec
+        private val info = MediaCodec.BufferInfo()
+        private var inputDone = false
+        private var loopBaseUs = 0L
+        private var lastLocalPtsUs = -1L
+
+        init {
+            extractor.setDataSource(file.absolutePath)
+            var trackIdx = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) {
+                    trackIdx = i; format = f; break
+                }
+            }
+            require(trackIdx >= 0 && format != null) { "No video track in overlay" }
+            extractor.selectTrack(trackIdx)
+
+            val rawW = format.getInteger(MediaFormat.KEY_WIDTH)
+            val rawH = format.getInteger(MediaFormat.KEY_HEIGHT)
+            val rot = if (format.containsKey(MediaFormat.KEY_ROTATION)) format.getInteger(MediaFormat.KEY_ROTATION) else 0
+            val uw = if (rot == 90 || rot == 270) rawH else rawW
+            val uh = if (rot == 90 || rot == 270) rawW else rawH
+            aspectRatio = uw.toFloat() / max(1, uh).toFloat()
+
+            surfaceTexture = SurfaceTexture(texId).apply {
+                setOnFrameAvailableListener({
+                    synchronized(frameLock) {
+                        frameAvailable = true
+                        frameLock.notifyAll()
+                    }
+                }, Handler(thread.looper))
+            }
+            surface = Surface(surfaceTexture)
+            codec = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+            codec.configure(format, surface, null, 0)
+            codec.start()
+        }
+
+        fun advanceTo(targetTimeUs: Long) {
+            var localTargetUs = max(0L, targetTimeUs - loopBaseUs)
+            var guard = 0
+            while (lastLocalPtsUs < localTargetUs && guard < 120) {
+                guard++
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(2_000L)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)!!
+                        val size = extractor.readSampleData(buf, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
+                if (outIdx >= 0) {
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    val pts = info.presentationTimeUs
+                    val shouldRender = info.size > 0 && (pts >= localTargetUs - 25_000L || lastLocalPtsUs < 0L)
+                    if (shouldRender) {
+                        synchronized(frameLock) { frameAvailable = false }
+                        codec.releaseOutputBuffer(outIdx, true)
+                        synchronized(frameLock) {
+                            val deadline = System.currentTimeMillis() + 120L
+                            while (!frameAvailable && System.currentTimeMillis() < deadline) {
+                                frameLock.wait(15L)
+                            }
+                        }
+                        runCatching {
+                            surfaceTexture.updateTexImage()
+                            surfaceTexture.getTransformMatrix(stMatrix)
+                        }
+                        lastLocalPtsUs = pts
+                    } else {
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if (info.size > 0) lastLocalPtsUs = pts
+                    }
+                    if (isEos) {
+                        extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                        codec.flush()
+                        inputDone = false
+                        loopBaseUs = targetTimeUs
+                        lastLocalPtsUs = -1L
+                        localTargetUs = 0L
+                        break
+                    }
+                }
+            }
+        }
+
+        fun release() {
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
+            runCatching { extractor.release() }
+            runCatching { surface.release() }
+            runCatching { surfaceTexture.release() }
+            runCatching { thread.quitSafely() }
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(texId), 0) }
         }
     }
 
@@ -104,21 +260,7 @@ class SubtitleRemovalEffect(
             }
         """
 
-        private const val FRAGMENT_SHADER = """
-            #version 100
-            precision highp float;
-
-            uniform sampler2D uTexSampler;
-            uniform vec2 uTexSize;
-            uniform int uSeamless;
-            uniform int uBoxCount;
-
-            uniform vec4 uBox0;  uniform vec4 uBox1;  uniform vec4 uBox2;  uniform vec4 uBox3;
-            uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
-            uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
-
-            varying vec2 vTexSamplingCoord;
-
+        private const val FRAGMENT_SHADER_BODY = """
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 feather = 8.0 / uTexSize;
@@ -187,9 +329,7 @@ class SubtitleRemovalEffect(
                 return clamp(diffused + grain, 0.0, 1.0);
             }
 
-            void main() {
-                vec2 uv = vTexSamplingCoord;
-                vec4 orig = texture2D(uTexSampler, uv);
+            vec3 computeSubRemovedRgb(vec2 uv, vec4 orig) {
                 vec4 activeBox = vec4(0.0);
                 float bestMask = 0.0;
                 float m;
@@ -207,13 +347,100 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > bestMask) { bestMask = m; activeBox = uBox10; } }
                 if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > bestMask) { bestMask = m; activeBox = uBox11; } }
 
-                if (bestMask <= 0.001) {
-                    gl_FragColor = orig;
-                    return;
+                if (bestMask <= 0.001) return orig.rgb;
+                vec3 replaced = (uSeamless == 1) ? sampleSeamlessFill(uv, activeBox) : sampleSoftBlur(uv);
+                return mix(orig.rgb, replaced, bestMask);
+            }
+        """
+
+        private const val FRAGMENT_SHADER = """
+            #version 100
+            precision highp float;
+            uniform sampler2D uTexSampler;
+            uniform vec2 uTexSize;
+            uniform int uSeamless;
+            uniform int uBoxCount;
+            uniform vec4 uBox0;  uniform vec4 uBox1;  uniform vec4 uBox2;  uniform vec4 uBox3;
+            uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
+            uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
+            varying vec2 vTexSamplingCoord;
+            $FRAGMENT_SHADER_BODY
+            void main() {
+                vec2 uv = vTexSamplingCoord;
+                vec4 orig = texture2D(uTexSampler, uv);
+                gl_FragColor = vec4(computeSubRemovedRgb(uv, orig), orig.a);
+            }
+        """
+
+        private const val FRAGMENT_SHADER_WITH_OVERLAY = """
+            #version 100
+            #extension GL_OES_EGL_image_external : require
+            precision highp float;
+            uniform sampler2D uTexSampler;
+            uniform samplerExternalOES uOverlaySampler;
+            uniform mat4 uOverlayMatrix;
+            uniform float uTimeSec;
+            uniform float uTexAspect;
+            uniform float uOverlayAspect;
+            uniform int uMoveCorners;
+            uniform vec2 uTexSize;
+            uniform int uSeamless;
+            uniform int uBoxCount;
+            uniform vec4 uBox0;  uniform vec4 uBox1;  uniform vec4 uBox2;  uniform vec4 uBox3;
+            uniform vec4 uBox4;  uniform vec4 uBox5;  uniform vec4 uBox6;  uniform vec4 uBox7;
+            uniform vec4 uBox8;  uniform vec4 uBox9;  uniform vec4 uBox10; uniform vec4 uBox11;
+            varying vec2 vTexSamplingCoord;
+            $FRAGMENT_SHADER_BODY
+            void main() {
+                vec2 uv = vTexSamplingCoord;
+                vec4 orig = texture2D(uTexSampler, uv);
+                vec3 baseRgb = computeSubRemovedRgb(uv, orig);
+
+                float boxW = 1.0;
+                float boxH = 1.0;
+                float boxX = 0.0;
+                float boxY = 0.0;
+
+                if (uMoveCorners == 1) {
+                    boxW = 0.36;
+                    boxH = boxW * (uTexAspect / max(uOverlayAspect, 0.1));
+                    if (boxH > 0.32) {
+                        boxH = 0.32;
+                        boxW = boxH * (uOverlayAspect / max(uTexAspect, 0.1));
+                    }
+                    float m = 0.04;
+                    float maxX = max(m, 1.0 - m - boxW);
+                    float maxY = max(m, 1.0 - m - boxH);
+                    float p = fract(uTimeSec / 16.0) * 4.0;
+                    if (p < 1.0) {
+                        float t = smoothstep(0.55, 0.95, p);
+                        boxX = mix(m, maxX, t);
+                        boxY = maxY;
+                    } else if (p < 2.0) {
+                        float t = smoothstep(1.55, 1.95, p);
+                        boxX = maxX;
+                        boxY = mix(maxY, m, t);
+                    } else if (p < 3.0) {
+                        float t = smoothstep(2.55, 2.95, p);
+                        boxX = mix(maxX, m, t);
+                        boxY = m;
+                    } else {
+                        float t = smoothstep(3.55, 3.95, p);
+                        boxX = m;
+                        boxY = mix(m, maxY, t);
+                    }
                 }
 
-                vec3 replaced = (uSeamless == 1) ? sampleSeamlessFill(uv, activeBox) : sampleSoftBlur(uv);
-                gl_FragColor = vec4(mix(orig.rgb, replaced, bestMask), orig.a);
+                if (uv.x >= boxX && uv.x <= boxX + boxW && uv.y >= boxY && uv.y <= boxY + boxH) {
+                    vec2 localUv = vec2((uv.x - boxX) / boxW, (uv.y - boxY) / boxH);
+                    vec4 mappedUv = uOverlayMatrix * vec4(localUv, 0.0, 1.0);
+                    vec4 ov = texture2D(uOverlaySampler, clamp(mappedUv.xy, 0.0, 1.0));
+                    float ovLuma = max(ov.r, max(ov.g, ov.b));
+                    float ovAlpha = smoothstep(0.08, 0.26, ovLuma);
+                    baseRgb = mix(baseRgb, ov.rgb, ovAlpha);
+                }
+
+                gl_FragColor = vec4(baseRgb, orig.a);
             }
         """
     }
