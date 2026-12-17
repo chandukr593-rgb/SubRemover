@@ -205,7 +205,7 @@ class SubtitleRemovalEffect(
                 if (uHasWm == 1) {
                     float wmW = 0.65;
                     float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
-                    float wmL = mix(1.0, -wmW, fract(uTimeSec / 6.0));
+                    float wmL = mix(1.0, -wmW, clamp(uTimeSec / 12.0, 0.0, 1.0));
                     float wmB = 0.5 - wmH * 0.5;
                     if (uv.x >= wmL && uv.x <= wmL + wmW && uv.y >= wmB && uv.y <= wmB + wmH) {
                         vec4 wm = texture2D(uWmSampler, vec2((uv.x - wmL) / wmW, 1.0 - (uv.y - wmB) / wmH));
