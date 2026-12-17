@@ -71,7 +71,7 @@ class VideoProcessService : Service() {
                 val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.BOTTOM_HALF)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
                 val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: ""
-                val wmDur = intent.getFloatExtra(EXTRA_WM_DUR, 12f)
+                val wmDur = intent.getFloatExtra(EXTRA_WM_DUR, 10f)
 
                 val baseList = _queue.value.filter { !it.isDone }
                 val space = (5 - baseList.size).coerceAtLeast(0)
@@ -267,6 +267,18 @@ class VideoProcessService : Service() {
 
         fun cancelItem(ctx: Context, id: String) {
             ctx.startService(Intent(ctx, VideoProcessService::class.java).apply { action = ACTION_CANCEL_ITEM; putExtra(EXTRA_ID, id) })
+        }
+
+        fun clearDoneAndCache(ctx: Context): String {
+            _queue.value = _queue.value.filter { !it.isDone }
+            var bytes = 0L
+            ctx.cacheDir.listFiles()?.forEach { f ->
+                if (!(_running.value && f.name.startsWith("subremoved_"))) {
+                    bytes += f.length(); f.deleteRecursively()
+                }
+            }
+            val mb10 = (bytes * 10L) / (1024L * 1024L)
+            return if (mb10 > 0L) "Cleared ${mb10 / 10}.${mb10 % 10} MB ✓" else "Storage Clear ✓"
         }
     }
 }
