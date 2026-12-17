@@ -86,7 +86,7 @@ class SubtitleRemovalEffect(
                 glProgram.setSamplerTexIdUniform("uWmSampler", if (watermarkTexId != 0) watermarkTexId else inputTexId, 1)
                 glProgram.setIntUniform("uHasWm", if (watermarkTexId != 0) 1 else 0)
                 glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000.0f)
-                glProgram.setFloatUniform("uWmDuration", wmDurationSec.coerceIn(5f, 15f))
+                glProgram.setFloatUniform("uWmDuration", wmDurationSec.coerceIn(5f, 25f))
                 glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
                 glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(12))
