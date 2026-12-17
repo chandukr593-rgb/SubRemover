@@ -31,9 +31,9 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 60_000L
     private const val SAMPLE_STEP_MS = 60L
-    private const val PRE_ROLL_MS = 250L
-    private const val POST_ROLL_MS = 200L
-    private const val MAX_GAP_BRIDGE = 3
+    private const val PRE_ROLL_MS = 350L
+    private const val POST_ROLL_MS = 280L
+    private const val MAX_GAP_BRIDGE = 5
     private const val MAX_BOXES = 12
 
     suspend fun detectSubtitles(
@@ -146,7 +146,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.036f; val padY = 0.016f; val rects = mutableListOf<FloatArray>()
+        val padX = 0.040f; val padY = 0.018f; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
@@ -192,7 +192,7 @@ object SubtitleDetector {
             smoothed[idx].map { base ->
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val baseH = (t - b).coerceAtLeast(0.001f); val baseW = (r - l).coerceAtLeast(0.001f)
-                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
+                for (j in max(0, idx - 3)..min(smoothed.size - 1, idx + 3)) {
                     for (o in smoothed[j]) {
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
