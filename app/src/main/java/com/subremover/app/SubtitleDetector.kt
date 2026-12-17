@@ -2,7 +2,6 @@ package com.subremover.app
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -20,7 +19,6 @@ import kotlinx.coroutines.*
 import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -31,11 +29,10 @@ enum class ScanArea { BOTTOM_HALF, FULL_SCREEN }
 
 object SubtitleDetector {
 
-    private const val SAMPLE_STEP_US = 65_000L
-    private const val SAMPLE_STEP_MS = 65L
-    private const val HEARTBEAT_US = 220_000L
+    private const val SAMPLE_STEP_US = 60_000L
+    private const val SAMPLE_STEP_MS = 60L
     private const val PRE_ROLL_MS = 250L
-    private const val POST_ROLL_MS = 180L
+    private const val POST_ROLL_MS = 200L
     private const val MAX_GAP_BRIDGE = 3
     private const val MAX_BOXES = 12
 
@@ -47,7 +44,7 @@ object SubtitleDetector {
             SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
         }
         try {
-            val fastFrames = runCatching { scanFastWithMediaCodec(context, videoUri, recognizer, scanArea, onProgress) }.getOrNull()
+            val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, recognizer, scanArea, onProgress) }.getOrNull()
             val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
             else scanFallbackRetriever(context, videoUri, recognizer, scanArea, onProgress).toMutableList()
 
@@ -60,7 +57,7 @@ object SubtitleDetector {
         }
     }
 
-    private suspend fun scanFastWithMediaCodec(
+    private suspend fun scanWithMediaCodec(
         context: Context, uri: Uri, recognizer: TextRecognizer, scanArea: ScanArea, onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
         val extractor = MediaExtractor()
@@ -84,10 +81,7 @@ object SubtitleDetector {
             codec.configure(format, null, null, 0)
             codec.start()
             val info = MediaCodec.BufferInfo()
-            var inputDone = false; var outputDone = false
-            var lastSampleUs = -1L; var lastOcrUs = -1L
-            var prevSig: IntArray? = null
-            var lastBoxes: List<GlBox> = emptyList()
+            var inputDone = false; var outputDone = false; var lastSampleUs = -1L
 
             while (!outputDone) {
                 coroutineContext.ensureActive()
@@ -104,20 +98,14 @@ object SubtitleDetector {
                 if (outIdx >= 0) {
                     if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
                     val ptsUs = info.presentationTimeUs
-                    val shouldSample = info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= SAMPLE_STEP_US)
-                    if (shouldSample) {
+                    val shouldScan = info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= SAMPLE_STEP_US)
+                    if (shouldScan) {
                         val img = codec.getOutputImage(outIdx)
                         if (img != null) {
-                            val sig = computeYSignature(img)
-                            val needOcr = prevSig == null || (ptsUs - lastOcrUs) >= HEARTBEAT_US || sigChanged(sig, prevSig!!)
-                            val boxes = if (needOcr) {
-                                val uw = if (rotation == 90 || rotation == 270) img.height else img.width
-                                val uh = if (rotation == 90 || rotation == 270) img.width else img.height
-                                val text = recognizer.process(InputImage.fromMediaImage(img, rotation)).awaitResult()
-                                lastOcrUs = ptsUs; prevSig = sig
-                                extractBoxes(text, uw, uh, scanArea).also { lastBoxes = it }
-                            } else lastBoxes
-                            rawFrames.add((ptsUs / 1000L) to boxes)
+                            val uw = if (rotation == 90 || rotation == 270) img.height else img.width
+                            val uh = if (rotation == 90 || rotation == 270) img.width else img.height
+                            val text = recognizer.process(InputImage.fromMediaImage(img, rotation)).awaitResult()
+                            rawFrames.add((ptsUs / 1000L) to extractBoxes(text, uw, uh, scanArea))
                             lastSampleUs = ptsUs
                             if (durationUs > 0L) onProgress(((ptsUs * 100L) / durationUs).toInt().coerceIn(0, 100))
                         }
@@ -129,32 +117,6 @@ object SubtitleDetector {
             runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release()
         }
         return rawFrames
-    }
-
-    private fun computeYSignature(img: Image): IntArray {
-        val plane = img.planes[0]; val buf = plane.buffer
-        val rs = plane.rowStride; val ps = plane.pixelStride
-        val w = img.width; val h = img.height
-        val sig = IntArray(192); var idx = 0
-        for (gy in 0 until 12) {
-            val y = ((gy + 0.5f) * h / 12f).toInt().coerceIn(0, h - 1)
-            for (gx in 0 until 16) {
-                val x = ((gx + 0.5f) * w / 16f).toInt().coerceIn(0, w - 1)
-                val pos = y * rs + x * ps
-                sig[idx++] = if (pos in 0 until buf.limit()) (buf.get(pos).toInt() and 0xFF) else 0
-            }
-        }
-        return sig
-    }
-
-    private fun sigChanged(a: IntArray, b: IntArray): Boolean {
-        var sum = 0; var changed = 0
-        for (i in a.indices) {
-            val d = abs(a[i] - b[i])
-            sum += d
-            if (d >= 22) changed++
-        }
-        return changed >= 2 || (sum / a.size) >= 5
     }
 
     private suspend fun scanFallbackRetriever(
@@ -184,11 +146,11 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.028f; val padY = 0.014f; val rects = mutableListOf<FloatArray>()
+        val padX = 0.036f; val padY = 0.016f; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
-                if (scanArea == ScanArea.BOTTOM_HALF && ((b.top + b.bottom) * 0.5f / h) < 0.50f) continue
+                if (scanArea == ScanArea.BOTTOM_HALF && ((b.top + b.bottom) * 0.5f / h) < 0.35f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (b.top.toFloat() / h - padY).coerceIn(0f, 1f); val bt = (b.bottom.toFloat() / h + padY).coerceIn(0f, 1f)
                 if (r > l && bt > t) rects.add(floatArrayOf(l, t, r, bt))
@@ -205,7 +167,7 @@ object SubtitleDetector {
             for (prev in result) {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if (vOv / minH > 0.65f && (curr[0] - prev[2]) in -0.02f..0.02f) {
+                if (vOv / minH > 0.60f && (curr[0] - prev[2]) in -0.02f..0.03f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -234,7 +196,7 @@ object SubtitleDetector {
                     for (o in smoothed[j]) {
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.65f && (min(r, o.right) - max(l, o.left)) / minW > 0.30f) {
+                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.60f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
