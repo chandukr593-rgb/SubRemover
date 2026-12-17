@@ -1,8 +1,7 @@
 package com.subremover.app
 
 import android.Manifest
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -13,13 +12,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -30,11 +32,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) { SubRemoverScreen() }
-            }
-        }
+        setContent { MaterialTheme { Surface(modifier = Modifier.fillMaxSize()) { SubRemoverScreen() } } }
     }
 }
 
@@ -43,27 +41,32 @@ fun SubRemoverScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
-    val processState by VideoProcessService.state.collectAsState()
+    val queue by VideoProcessService.queue.collectAsState()
+    val isRunning by VideoProcessService.running.collectAsState()
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
-    var selectedLanguage by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
-    var selectedScanArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
+    var selectedLang by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
+    var selectedArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
     var seamlessMode by remember { mutableStateOf(true) }
-    var pendingVideoUri by remember { mutableStateOf<Uri?>(null) }
+
+    var expandSub by remember { mutableStateOf(false) }
+    var expandChannel by remember { mutableStateOf(false) }
+    var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var cancelTargetId by remember { mutableStateOf<String?>(null) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isUpdating by remember { mutableStateOf(false) }
-    var updateProgress by remember { mutableIntStateOf(0) }
-    var updateError by remember { mutableStateOf<String?>(null) }
+    var updatePct by remember { mutableIntStateOf(0) }
+    var updateErr by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { updateInfo = AppUpdater.checkForUpdate() }
 
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) pendingVideoUri = uri
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
+        if (uris.isNotEmpty()) pendingUris = uris
     }
-    fun launchFastPicker() { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { launchFastPicker() }
+    fun openPicker() { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { openPicker() }
 
     if (updateInfo != null) {
         val info = updateInfo!!
@@ -73,145 +76,146 @@ fun SubRemoverScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Naya version aa gaya hai! 1 click me update karein.")
-                    if (isUpdating) {
-                        LinearProgressIndicator(progress = { updateProgress / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text("Downloading... $updateProgress%")
-                    }
-                    if (updateError != null) Text(updateError!!, color = MaterialTheme.colorScheme.error)
+                    if (isUpdating) { LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth()); Text("Downloading... $updatePct%") }
+                    if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error)
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = !isUpdating,
-                    onClick = {
-                        isUpdating = true; updateError = null; updateProgress = 0
-                        scope.launch {
-                            val err = AppUpdater.downloadAndInstall(context, info.apkUrl) { updateProgress = it }
-                            isUpdating = false
-                            if (err != null) updateError = err else updateInfo = null
-                        }
+                Button(enabled = !isUpdating, onClick = {
+                    isUpdating = true; updateErr = null; updatePct = 0
+                    scope.launch {
+                        val err = AppUpdater.downloadAndInstall(context, info.apkUrl) { updatePct = it }
+                        isUpdating = false; if (err != null) updateErr = err else updateInfo = null
                     }
-                ) { Text(if (isUpdating) "Downloading..." else "Update Now") }
+                }) { Text(if (isUpdating) "Downloading..." else "Update Now") }
             },
-            dismissButton = {
-                if (!isUpdating) TextButton(onClick = { updateInfo = null }) { Text("Later") }
-            }
+            dismissButton = { if (!isUpdating) TextButton(onClick = { updateInfo = null }) { Text("Later") } }
         )
     }
 
-    if (pendingVideoUri != null) {
-        val activeChannel = if (showWatermark) channelName.trim() else ""
+    if (pendingUris.isNotEmpty()) {
+        val activeCh = if (showWatermark) channelName.trim() else ""
         AlertDialog(
-            onDismissRequest = { pendingVideoUri = null },
-            title = { Text("Save Confirmation") },
+            onDismissRequest = { pendingUris = emptyList() },
+            title = { Text("Save Confirmation (${pendingUris.size} Video)") },
             text = {
-                Text(
-                    if (activeChannel.isNotEmpty())
-                        "Aapka Channel Name add hai:\n\"$activeChannel\"\n\nYe video ke beech me Right se Left chalega."
-                    else
-                        "Abhi koi Channel Name add/ON nahi hai!\nSirf subtitle remove hoga."
-                )
+                Text(if (activeCh.isNotEmpty()) "Channel Name add hai:\n\"$activeCh\"\n\nVideo ke beech me Right se Left (12s) chalega."
+                else "Koi Channel Name ON nahi hai! Sirf subtitle remove hoga.")
             },
             confirmButton = {
                 Button(onClick = {
-                    val uri = pendingVideoUri; pendingVideoUri = null
-                    if (uri != null) VideoProcessService.startProcessing(context, uri, selectedLanguage, selectedScanArea, seamlessMode, activeChannel)
-                }) { Text("Confirm & Save") }
+                    val uris = pendingUris; pendingUris = emptyList()
+                    VideoProcessService.startVideos(context, uris, selectedLang, selectedArea, seamlessMode, activeCh)
+                }) { Text("Confirm & Start") }
             },
-            dismissButton = { TextButton(onClick = { pendingVideoUri = null }) { Text("Change") } }
+            dismissButton = { TextButton(onClick = { pendingUris = emptyList() }) { Text("Change") } }
         )
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    if (cancelTargetId != null) {
+        AlertDialog(
+            onDismissRequest = { cancelTargetId = null },
+            title = { Text("Cancel Karein?") },
+            text = { Text("Kya aap ye kaam cancel karna chahte hain? Dobara karne ke liye video phir se dalna padega.") },
+            confirmButton = {
+                Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), onClick = {
+                    val id = cancelTargetId!!; cancelTargetId = null
+                    VideoProcessService.cancelItem(context, id)
+                }) { Text("Haan, Cancel") }
+            },
+            dismissButton = { TextButton(onClick = { cancelTargetId = null }) { Text("Nahi") } }
+        )
+    }
+
+    Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(text = "SubRemover", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            Text(text = "v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("SubRemover", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Channel Name", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                OutlinedTextField(
-                    value = channelName,
-                    onValueChange = { channelName = it; prefs.edit().putString("channel_name", it).apply() },
-                    placeholder = { Text("Apna Channel Name likhein...") },
-                    singleLine = true,
-                    enabled = !processState.isProcessing,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                FilterChip(
-                    selected = showWatermark && channelName.isNotBlank(),
-                    onClick = {
-                        if (!processState.isProcessing) {
-                            showWatermark = !showWatermark
-                            prefs.edit().putBoolean("show_watermark", showWatermark).apply()
-                        }
-                    },
-                    label = {
-                        Text(if (showWatermark && channelName.isNotBlank()) "Video par Show: ON (Hide karne click karein)" else "Video par Show: OFF (Show karne click karein)")
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth().clickable { expandSub = !expandSub }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("Subtitle Language", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("${if (selectedLang == SubtitleLanguage.ENGLISH) "English" else "Hindi"} • ${if (selectedArea == ScanArea.BOTTOM_HALF) "Bottom 65%" else "Full Screen"} • ${if (seamlessMode) "Seamless" else "Blur"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                )
+                    FilledTonalIconButton(onClick = { expandSub = !expandSub }, modifier = Modifier.size(34.dp)) { Text(if (expandSub) "▲" else "⚙️", fontSize = 14.sp) }
+                }
+                if (expandSub) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = selectedLang == SubtitleLanguage.ENGLISH, onClick = { if (!isRunning) selectedLang = SubtitleLanguage.ENGLISH }, label = { Text("English", fontSize = 12.sp) })
+                        FilterChip(selected = selectedLang == SubtitleLanguage.HINDI, onClick = { if (!isRunning) selectedLang = SubtitleLanguage.HINDI }, label = { Text("Hindi", fontSize = 12.sp) })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = selectedArea == ScanArea.BOTTOM_HALF, onClick = { if (!isRunning) selectedArea = ScanArea.BOTTOM_HALF }, label = { Text("Bottom 65%", fontSize = 12.sp) })
+                        FilterChip(selected = selectedArea == ScanArea.FULL_SCREEN, onClick = { if (!isRunning) selectedArea = ScanArea.FULL_SCREEN }, label = { Text("Full Screen", fontSize = 12.sp) })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = seamlessMode, onClick = { if (!isRunning) seamlessMode = true }, label = { Text("Seamless", fontSize = 12.sp) })
+                        FilterChip(selected = !seamlessMode, onClick = { if (!isRunning) seamlessMode = false }, label = { Text("Soft Blur", fontSize = 12.sp) })
+                    }
+                }
             }
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Subtitle Language:", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = selectedLanguage == SubtitleLanguage.ENGLISH, onClick = { if (!processState.isProcessing) selectedLanguage = SubtitleLanguage.ENGLISH }, label = { Text("English / Hinglish") })
-                    FilterChip(selected = selectedLanguage == SubtitleLanguage.HINDI, onClick = { if (!processState.isProcessing) selectedLanguage = SubtitleLanguage.HINDI }, label = { Text("Hindi") })
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth().clickable { expandChannel = !expandChannel }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("Channel Name", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(if (showWatermark && channelName.isNotBlank()) "${channelName.trim()} (ON)" else "OFF (Click to set)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    FilledTonalIconButton(onClick = { expandChannel = !expandChannel }, modifier = Modifier.size(34.dp)) { Text(if (expandChannel) "▲" else "✏️", fontSize = 14.sp) }
                 }
-                Text("Scan Area:", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = selectedScanArea == ScanArea.BOTTOM_HALF, onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.BOTTOM_HALF }, label = { Text("Bottom Half (Best)") })
-                    FilterChip(selected = selectedScanArea == ScanArea.FULL_SCREEN, onClick = { if (!processState.isProcessing) selectedScanArea = ScanArea.FULL_SCREEN }, label = { Text("Full Screen") })
-                }
-                Text("Removal Style:", fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = seamlessMode, onClick = { if (!processState.isProcessing) seamlessMode = true }, label = { Text("Seamless Blend") })
-                    FilterChip(selected = !seamlessMode, onClick = { if (!processState.isProcessing) seamlessMode = false }, label = { Text("Soft Blur") })
+                if (expandChannel) {
+                    OutlinedTextField(
+                        value = channelName,
+                        onValueChange = { channelName = it; prefs.edit().putString("channel_name", it).apply() },
+                        placeholder = { Text("Channel Name likhein...", fontSize = 13.sp) },
+                        singleLine = true, enabled = !isRunning, modifier = Modifier.fillMaxWidth()
+                    )
+                    FilterChip(
+                        selected = showWatermark && channelName.isNotBlank(),
+                        onClick = { if (!isRunning) { showWatermark = !showWatermark; prefs.edit().putBoolean("show_watermark", showWatermark).apply() } },
+                        label = { Text(if (showWatermark && channelName.isNotBlank()) "Show on Video: ON (Tap to Hide)" else "Show on Video: OFF (Tap to Show)", fontSize = 12.sp) }
+                    )
                 }
             }
         }
 
+        val activeCount = queue.count { !it.isDone }
         Button(
-            onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) launchFastPicker() else permissionLauncher.launch(needed) },
-            enabled = !processState.isProcessing,
-            modifier = Modifier.fillMaxWidth().height(52.dp)
-        ) { Text(if (processState.isProcessing) "Background me chal raha hai..." else "Gallery se Video Chunein & Save Karein") }
+            onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) },
+            enabled = activeCount < 5,
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text(if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)") }
 
-        if (processState.isProcessing) {
-            Button(
-                onClick = { VideoProcessService.cancelProcessing(context) },
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(46.dp)
-            ) { Text("Cancel Processing") }
-        }
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(processState.stageText, fontWeight = FontWeight.Medium)
-                LinearProgressIndicator(progress = { processState.progress / 100f }, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (processState.isProcessing) "Back karne par bhi chalta rahega" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("${processState.progress}%", fontWeight = FontWeight.SemiBold)
+        queue.forEach { item ->
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                        if (item.thumb != null) Image(bitmap = item.thumb.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        else Text("🎬", fontSize = 20.sp)
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(item.status, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("${item.progress}%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                    IconButton(onClick = { cancelTargetId = item.id }, modifier = Modifier.size(34.dp)) {
+                        Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    }
                 }
-            }
-        }
-
-        if (processState.statusMessage != null) {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer), modifier = Modifier.fillMaxWidth()) {
-                Text(text = processState.statusMessage!!, modifier = Modifier.padding(14.dp), fontWeight = FontWeight.Medium)
             }
         }
 
         TextButton(
             onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.fromParts("package", context.packageName, null) }) },
             modifier = Modifier.align(Alignment.CenterHorizontally)
-        ) { Text("Background Speed Boost: Battery -> Unrestricted karein") }
+        ) { Text("Background Speed Boost: Battery -> Unrestricted karein", fontSize = 12.sp) }
     }
 }
 
