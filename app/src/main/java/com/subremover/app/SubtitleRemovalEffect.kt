@@ -17,18 +17,20 @@ import androidx.media3.effect.GlShaderProgram
 class SubtitleRemovalEffect(
     private val timeline: List<TimedBoxes>,
     private val seamlessMode: Boolean,
-    private val channelName: String = ""
+    private val channelName: String = "",
+    private val wmDurationSec: Float = 12f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, channelName.trim())
+        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, channelName.trim(), wmDurationSec)
     }
 
     private class SubtitleShaderProgram(
         useHdr: Boolean,
         private val timeline: List<TimedBoxes>,
         private val seamlessMode: Boolean,
-        private val channelName: String
+        private val channelName: String,
+        private val wmDurationSec: Float
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
@@ -84,6 +86,7 @@ class SubtitleRemovalEffect(
                 glProgram.setSamplerTexIdUniform("uWmSampler", if (watermarkTexId != 0) watermarkTexId else inputTexId, 1)
                 glProgram.setIntUniform("uHasWm", if (watermarkTexId != 0) 1 else 0)
                 glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000.0f)
+                glProgram.setFloatUniform("uWmDuration", wmDurationSec.coerceIn(5f, 15f))
                 glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
                 glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(12))
@@ -138,6 +141,7 @@ class SubtitleRemovalEffect(
             uniform sampler2D uWmSampler;
             uniform int uHasWm;
             uniform float uTimeSec;
+            uniform float uWmDuration;
             uniform vec2 uTexSize;
             uniform int uSeamless;
             uniform int uBoxCount;
@@ -205,7 +209,7 @@ class SubtitleRemovalEffect(
                 if (uHasWm == 1) {
                     float wmW = 0.65;
                     float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
-                    float wmL = mix(1.0, -wmW, clamp(uTimeSec / 12.0, 0.0, 1.0));
+                    float wmL = mix(1.0, -wmW, clamp(uTimeSec / max(uWmDuration, 1.0), 0.0, 1.0));
                     float wmB = 0.5 - wmH * 0.5;
                     if (uv.x >= wmL && uv.x <= wmL + wmW && uv.y >= wmB && uv.y <= wmB + wmH) {
                         vec4 wm = texture2D(uWmSampler, vec2((uv.x - wmL) / wmW, 1.0 - (uv.y - wmB) / wmH));
