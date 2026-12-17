@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,7 +47,7 @@ fun SubRemoverScreen() {
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
-    var wmDurationSec by remember { mutableFloatStateOf(prefs.getFloat("wm_duration_sec", 10f).coerceIn(5f, 15f)) }
+    var wmDurationSec by remember { mutableFloatStateOf(prefs.getFloat("wm_duration_sec", 10f).coerceIn(5f, 25f)) }
     var selectedLang by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
     var selectedArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
     var seamlessMode by remember { mutableStateOf(true) }
@@ -131,7 +131,17 @@ fun SubRemoverScreen() {
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("SubRemover", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                        val msg = VideoProcessService.clearDoneAndCache(context)
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                ) { Text("🗑️ Clear", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+                Text("SubRemover", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            }
             Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
@@ -182,19 +192,24 @@ fun SubRemoverScreen() {
                         onClick = { if (!isRunning) showWatermark = !showWatermark },
                         label = { Text(if (showWatermark && channelName.isNotBlank()) "Show on Video: ON (Tap to Hide)" else "Show on Video: OFF (Tap to Show)", fontSize = 12.sp) }
                     )
-                    Text("Right se Left Speed: ${wmDurationSec.toInt()} sec (5s - 15s)", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Slider(
-                        value = wmDurationSec,
-                        onValueChange = { wmDurationSec = it.roundToInt().toFloat().coerceIn(5f, 15f) },
-                        valueRange = 5f..15f, steps = 9, enabled = !isRunning
-                    )
+                    Text("Right se Left Speed: ${wmDurationSec.toInt()} sec", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(5, 10, 15, 20, 25).forEach { sec ->
+                            val selected = wmDurationSec.toInt() == sec
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(enabled = !isRunning) { wmDurationSec = sec.toFloat() }
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
+                                    Text("${sec}s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
                     Button(
                         onClick = {
-                            prefs.edit()
-                                .putString("channel_name", channelName)
-                                .putBoolean("show_watermark", showWatermark)
-                                .putFloat("wm_duration_sec", wmDurationSec)
-                                .apply()
+                            prefs.edit().putString("channel_name", channelName).putBoolean("show_watermark", showWatermark).putFloat("wm_duration_sec", wmDurationSec).apply()
                             expandChannel = false
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -224,8 +239,10 @@ fun SubRemoverScreen() {
                         }
                         LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth())
                     }
-                    IconButton(onClick = { cancelTargetId = item.id }, modifier = Modifier.size(34.dp)) {
-                        Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    if (!item.isDone) {
+                        IconButton(onClick = { cancelTargetId = item.id }, modifier = Modifier.size(34.dp)) {
+                            Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
