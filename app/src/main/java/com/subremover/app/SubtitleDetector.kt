@@ -31,9 +31,9 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 60_000L
     private const val SAMPLE_STEP_MS = 60L
-    private const val PRE_ROLL_MS = 350L
-    private const val POST_ROLL_MS = 280L
-    private const val MAX_GAP_BRIDGE = 5
+    private const val PRE_ROLL_MS = 500L
+    private const val POST_ROLL_MS = 450L
+    private const val MAX_GAP_BRIDGE = 6
     private const val MAX_BOXES = 12
 
     suspend fun detectSubtitles(
@@ -146,7 +146,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, scanArea: ScanArea): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.040f; val padY = 0.018f; val rects = mutableListOf<FloatArray>()
+        val padX = 0.055f; val padY = 0.022f; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val b = line.boundingBox ?: continue
@@ -167,7 +167,7 @@ object SubtitleDetector {
             for (prev in result) {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if (vOv / minH > 0.60f && (curr[0] - prev[2]) in -0.02f..0.03f) {
+                if (vOv / minH > 0.55f && (curr[0] - prev[2]) in -0.02f..0.05f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -196,7 +196,7 @@ object SubtitleDetector {
                     for (o in smoothed[j]) {
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.60f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
+                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.55f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
