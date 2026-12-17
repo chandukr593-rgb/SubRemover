@@ -18,7 +18,22 @@ android {
         versionName = appVerName
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ks = rootProject.file(".keystore/debug.keystore")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }
