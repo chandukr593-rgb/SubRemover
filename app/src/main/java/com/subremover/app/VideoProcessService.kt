@@ -1,16 +1,12 @@
 package com.subremover.app
 
 import android.app.*
-import android.content.ContentValues
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.os.IBinder
-import android.os.PowerManager
+import android.os.*
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -21,18 +17,23 @@ import androidx.media3.transformer.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.io.File
+import java.util.UUID
 
-data class ProcessState(
-    val isProcessing: Boolean = false,
-    val stageText: String = "Video select karein (Bilkul Free & Offline)",
+data class QueueVideoItem(
+    val id: String,
+    val uri: Uri,
+    val thumb: Bitmap? = null,
+    val status: String = "Waiting...",
     val progress: Int = 0,
-    val statusMessage: String? = null
+    val isDone: Boolean = false
 )
 
 class VideoProcessService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var activeJob: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var queueJob: Job? = null
+    private var activeItemJob: Job? = null
+    private var activeItemId: String? = null
     private var lastNotifMs = 0L
     private var lastNotifPct = -1
 
@@ -47,63 +48,111 @@ class VideoProcessService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_CANCEL -> {
-                activeJob?.cancel(); activeJob = null
-                _state.value = ProcessState(false, "Cancelled", 0, "Kaam cancel kar diya gaya.")
+            ACTION_CANCEL_ALL -> {
+                activeItemJob?.cancel(); queueJob?.cancel()
+                activeItemId = null; _queue.value = emptyList(); _running.value = false
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             }
+            ACTION_CANCEL_ITEM -> {
+                val id = intent.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
+                _queue.value = _queue.value.filterNot { it.id == id }
+                if (activeItemId == id) activeItemJob?.cancel()
+                if (_queue.value.none { !it.isDone }) {
+                    _running.value = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+                }
+            }
             ACTION_START -> {
-                val uri = intent.data ?: run { stopSelf(); return START_NOT_STICKY }
+                val cd = intent.clipData
+                val uris = if (cd != null) (0 until cd.itemCount).mapNotNull { cd.getItemAt(it).uri }
+                else listOfNotNull(intent.data)
+                if (uris.isEmpty()) { if (!_running.value) stopSelf(); return START_NOT_STICKY }
+
                 val lang = runCatching { SubtitleLanguage.valueOf(intent.getStringExtra(EXTRA_LANG) ?: "") }.getOrDefault(SubtitleLanguage.ENGLISH)
                 val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.BOTTOM_HALF)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
                 val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: ""
-                startFg("1/2 Subtitles scan ho rahe hain...", 0)
-                activeJob?.cancel()
-                activeJob = serviceScope.launch { runPipeline(uri, lang, area, seamless, channel) }
+
+                val baseList = _queue.value.filter { !it.isDone }
+                val space = (5 - baseList.size).coerceAtLeast(0)
+                val newItems = uris.take(space).map { QueueVideoItem(UUID.randomUUID().toString(), it) }
+                _queue.value = baseList + newItems
+
+                newItems.forEach { item ->
+                    scope.launch(Dispatchers.IO) {
+                        val bmp = loadThumb(applicationContext, item.uri)
+                        withContext(Dispatchers.Main) { updateItem(item.id) { it.copy(thumb = bmp) } }
+                    }
+                }
+                if (queueJob?.isActive != true) {
+                    startFg("SubRemover • Queue shuru ho rahi hai...", 0)
+                    queueJob = scope.launch { processQueue(lang, area, seamless, channel) }
+                }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun runPipeline(uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
+    private suspend fun processQueue(lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
         val wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SubRemover::WorkLock")
-        wakeLock.acquire(30 * 60 * 1000L)
-        var tempOut: File? = null
+        wakeLock.acquire(60 * 60 * 1000L)
+        _running.value = true
+        var completedCount = 0
         try {
-            lastNotifPct = -1
-            _state.value = ProcessState(true, "1/2 Subtitles scan ho rahe hain...", 0, null)
-            val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area) { pct ->
-                _state.value = _state.value.copy(progress = pct)
-                updateNotifThrottled("1/2 Subtitles scan ho rahe hain... ($pct%)", pct)
+            while (true) {
+                val next = _queue.value.firstOrNull { !it.isDone } ?: break
+                activeItemId = next.id
+                lastNotifPct = -1
+                val job = scope.launch { processOne(next.id, next.uri, lang, area, seamless, channel) }
+                activeItemJob = job
+                job.join()
+                if (_queue.value.any { it.id == next.id && it.isDone }) completedCount++
+                activeItemId = null
             }
-            if (timeline.isEmpty() && channel.isBlank()) {
-                _state.value = ProcessState(false, "Koi subtitle nahi mila!", 0, "Language ya Full Screen try karein.")
-                showDoneNotif("SubRemover • Koi Subtitle Nahi Mila", "Is video me subtitle detect nahi hua.")
-                return
+            if (completedCount > 0) {
+                showDoneNotif("SubRemover • Task Complete!", "Aapke $completedCount video(s) complete ho gaye! Gallery me save ho gaya (Movies/SubRemover).")
             }
-            lastNotifPct = -1
-            _state.value = ProcessState(true, "2/2 HD Video export ho raha hai...", 0, null)
-            updateNotifThrottled("2/2 HD Video ban raha hai... (0%)", 0)
-            tempOut = File(cacheDir, "subremoved_${System.currentTimeMillis()}.mp4")
-            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless, channel) { pct ->
-                _state.value = _state.value.copy(progress = pct)
-                updateNotifThrottled("2/2 HD Video ban raha hai... ($pct%)", pct)
-            }
-            val saved = saveToGallery(applicationContext, tempOut)
-            _state.value = ProcessState(false, "Complete!", 100, if (saved != null) "Video Gallery me save ho gaya! (Movies/SubRemover)" else "Gallery save me dikkat aayi.")
-            showDoneNotif("SubRemover • Task Complete!", "Aapka task complete ho gaya hai. Video Gallery me save ho gaya (Movies/SubRemover).")
-        } catch (_: CancellationException) {
-            _state.value = ProcessState(false, "Cancelled", 0, "Kaam cancel kar diya gaya.")
-        } catch (e: Exception) {
-            val msg = e.localizedMessage ?: "Unknown error"
-            _state.value = ProcessState(false, "Error aaya", 0, msg)
-            showDoneNotif("SubRemover • Error Aaya", msg)
         } finally {
-            tempOut?.delete()
+            _running.value = false
+            activeItemId = null
             if (wakeLock.isHeld) runCatching { wakeLock.release() }
             stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         }
+    }
+
+    private suspend fun processOne(id: String, uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
+        var tempOut: File? = null
+        try {
+            val total = _queue.value.size
+            val idx = (_queue.value.indexOfFirst { it.id == id } + 1).coerceAtLeast(1)
+            updateItem(id) { it.copy(status = "1/2 Scanning...", progress = 0) }
+            val timeline = SubtitleDetector.detectSubtitles(applicationContext, uri, lang, area) { pct ->
+                updateItem(id) { it.copy(status = "1/2 Scanning $pct%", progress = pct) }
+                updateNotifThrottled("Video $idx/$total • Scanning $pct%", pct)
+            }
+            if (timeline.isEmpty() && channel.isBlank()) {
+                updateItem(id) { it.copy(status = "No subtitle found", progress = 100, isDone = true) }
+                return
+            }
+            lastNotifPct = -1
+            updateItem(id) { it.copy(status = "2/2 HD Export 0%", progress = 0) }
+            tempOut = File(cacheDir, "subremoved_${System.currentTimeMillis()}.mp4")
+            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless, channel) { pct ->
+                updateItem(id) { it.copy(status = "2/2 HD Export $pct%", progress = pct) }
+                updateNotifThrottled("Video $idx/$total • HD Export $pct%", pct)
+            }
+            val saved = saveToGallery(applicationContext, tempOut)
+            updateItem(id) { it.copy(status = if (saved != null) "Complete ✓" else "Save failed", progress = 100, isDone = true) }
+        } catch (_: CancellationException) {
+            // Item cancelled by user
+        } catch (e: Exception) {
+            updateItem(id) { it.copy(status = "Error: ${e.localizedMessage ?: "Failed"}", progress = 0, isDone = true) }
+        } finally {
+            tempOut?.delete()
+        }
+    }
+
+    private fun updateItem(id: String, transform: (QueueVideoItem) -> QueueVideoItem) {
+        _queue.value = _queue.value.map { if (it.id == id) transform(it) else it }
     }
 
     private fun startFg(text: String, progress: Int) {
@@ -123,11 +172,11 @@ class VideoProcessService : Service() {
     private fun buildProgNotif(text: String, progress: Int): Notification {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val openPi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
-        val cancelPi = PendingIntent.getService(this, 1, Intent(this, VideoProcessService::class.java).apply { action = ACTION_CANCEL }, flags)
+        val cancelPi = PendingIntent.getService(this, 1, Intent(this, VideoProcessService::class.java).apply { action = ACTION_CANCEL_ALL }, flags)
         return NotificationCompat.Builder(this, CH_PROG)
             .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("SubRemover • Background me chal raha hai")
             .setContentText(text).setProgress(100, progress, false).setOngoing(true).setOnlyAlertOnce(true)
-            .setContentIntent(openPi).addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel", cancelPi).build()
+            .setContentIntent(openPi).addAction(android.R.drawable.ic_menu_close_clear_cancel, "Cancel All", cancelPi).build()
     }
 
     private fun showDoneNotif(title: String, msg: String) {
@@ -138,7 +187,7 @@ class VideoProcessService : Service() {
         getSystemService(NotificationManager::class.java).notify(ID_DONE, n)
     }
 
-    override fun onDestroy() { activeJob?.cancel(); serviceScope.cancel(); super.onDestroy() }
+    override fun onDestroy() { activeItemJob?.cancel(); queueJob?.cancel(); scope.cancel(); super.onDestroy() }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun exportHighQuality(
@@ -162,6 +211,15 @@ class VideoProcessService : Service() {
         }
     }
 
+    private fun loadThumb(ctx: Context, uri: Uri): Bitmap? {
+        val r = MediaMetadataRetriever()
+        return try {
+            r.setDataSource(ctx, uri)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
+            else r.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } catch (_: Exception) { null } finally { runCatching { r.release() } }
+    }
+
     private fun readBitrate(ctx: Context, uri: Uri): Int {
         val r = MediaMetadataRetriever()
         return try { r.setDataSource(ctx, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 8_000_000 } catch (_: Exception) { 8_000_000 } finally { runCatching { r.release() } }
@@ -183,29 +241,30 @@ class VideoProcessService : Service() {
 
     companion object {
         const val ACTION_START = "com.subremover.app.START"
-        const val ACTION_CANCEL = "com.subremover.app.CANCEL"
-        const val EXTRA_LANG = "extra_lang"
-        const val EXTRA_AREA = "extra_area"
-        const val EXTRA_SEAMLESS = "extra_seamless"
-        const val EXTRA_CHANNEL = "extra_channel"
-        private const val CH_PROG = "subremover_progress"
-        private const val CH_DONE = "subremover_done"
-        private const val ID_PROG = 1001
-        private const val ID_DONE = 1002
-        private val _state = MutableStateFlow(ProcessState())
-        val state: StateFlow<ProcessState> = _state.asStateFlow()
+        const val ACTION_CANCEL_ALL = "com.subremover.app.CANCEL_ALL"
+        const val ACTION_CANCEL_ITEM = "com.subremover.app.CANCEL_ITEM"
+        const val EXTRA_LANG = "extra_lang"; const val EXTRA_AREA = "extra_area"
+        const val EXTRA_SEAMLESS = "extra_seamless"; const val EXTRA_CHANNEL = "extra_channel"; const val EXTRA_ID = "extra_id"
+        private const val CH_PROG = "subremover_progress"; private const val CH_DONE = "subremover_done"
+        private const val ID_PROG = 1001; private const val ID_DONE = 1002
+        private val _queue = MutableStateFlow<List<QueueVideoItem>>(emptyList())
+        val queue: StateFlow<List<QueueVideoItem>> = _queue.asStateFlow()
+        private val _running = MutableStateFlow(false)
+        val running: StateFlow<Boolean> = _running.asStateFlow()
 
-        fun startProcessing(context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea, seamlessMode: Boolean, channelName: String = "") {
-            val intent = Intent(context, VideoProcessService::class.java).apply {
-                action = ACTION_START; data = videoUri; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(EXTRA_LANG, language.name); putExtra(EXTRA_AREA, scanArea.name)
-                putExtra(EXTRA_SEAMLESS, seamlessMode); putExtra(EXTRA_CHANNEL, channelName)
+        fun startVideos(ctx: Context, uris: List<Uri>, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
+            if (uris.isEmpty()) return
+            val clip = ClipData.newRawUri("videos", uris.first())
+            for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
+            val intent = Intent(ctx, VideoProcessService::class.java).apply {
+                action = ACTION_START; clipData = clip; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                putExtra(EXTRA_LANG, lang.name); putExtra(EXTRA_AREA, area.name); putExtra(EXTRA_SEAMLESS, seamless); putExtra(EXTRA_CHANNEL, channel)
             }
-            ContextCompat.startForegroundService(context, intent)
+            ContextCompat.startForegroundService(ctx, intent)
         }
 
-        fun cancelProcessing(context: Context) {
-            context.startService(Intent(context, VideoProcessService::class.java).apply { action = ACTION_CANCEL })
+        fun cancelItem(ctx: Context, id: String) {
+            ctx.startService(Intent(ctx, VideoProcessService::class.java).apply { action = ACTION_CANCEL_ITEM; putExtra(EXTRA_ID, id) })
         }
     }
 }
