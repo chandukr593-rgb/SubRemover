@@ -71,7 +71,6 @@ class VideoProcessService : Service() {
                 val area = runCatching { ScanArea.valueOf(intent.getStringExtra(EXTRA_AREA) ?: "") }.getOrDefault(ScanArea.BOTTOM_HALF)
                 val seamless = intent.getBooleanExtra(EXTRA_SEAMLESS, true)
                 val channel = intent.getStringExtra(EXTRA_CHANNEL) ?: ""
-                val wmDur = intent.getFloatExtra(EXTRA_WM_DUR, 10f)
 
                 val baseList = _queue.value.filter { !it.isDone }
                 val space = (5 - baseList.size).coerceAtLeast(0)
@@ -86,14 +85,14 @@ class VideoProcessService : Service() {
                 }
                 if (queueJob?.isActive != true) {
                     startFg("SubRemover • Queue shuru ho rahi hai...", 0)
-                    queueJob = scope.launch { processQueue(lang, area, seamless, channel, wmDur) }
+                    queueJob = scope.launch { processQueue(lang, area, seamless, channel) }
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun processQueue(lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String, wmDur: Float) {
+    private suspend fun processQueue(lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
         val wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SubRemover::WorkLock")
         wakeLock.acquire(60 * 60 * 1000L)
         _running.value = true
@@ -103,7 +102,7 @@ class VideoProcessService : Service() {
                 val next = _queue.value.firstOrNull { !it.isDone } ?: break
                 activeItemId = next.id
                 lastNotifPct = -1
-                val job = scope.launch { processOne(next.id, next.uri, lang, area, seamless, channel, wmDur) }
+                val job = scope.launch { processOne(next.id, next.uri, lang, area, seamless, channel) }
                 activeItemJob = job
                 job.join()
                 if (_queue.value.any { it.id == next.id && it.isDone }) completedCount++
@@ -119,7 +118,7 @@ class VideoProcessService : Service() {
         }
     }
 
-    private suspend fun processOne(id: String, uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String, wmDur: Float) {
+    private suspend fun processOne(id: String, uri: Uri, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
         var tempOut: File? = null
         try {
             val total = _queue.value.size
@@ -136,7 +135,7 @@ class VideoProcessService : Service() {
             lastNotifPct = -1
             updateItem(id) { it.copy(status = "2/2 HD Export 0%", progress = 0) }
             tempOut = File(cacheDir, "subremoved_${System.currentTimeMillis()}.mp4")
-            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless, channel, wmDur) { pct ->
+            exportHighQuality(applicationContext, uri, tempOut, timeline, seamless, channel) { pct ->
                 updateItem(id) { it.copy(status = "2/2 HD Export $pct%", progress = pct) }
                 updateNotifThrottled("Video $idx/$total • HD Export $pct%", pct)
             }
@@ -191,11 +190,12 @@ class VideoProcessService : Service() {
 
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun exportHighQuality(
-        ctx: Context, inputUri: Uri, outFile: File, timeline: List<TimedBoxes>, seamless: Boolean, channel: String, wmDur: Float, onProgress: (Int) -> Unit
+        ctx: Context, inputUri: Uri, outFile: File, timeline: List<TimedBoxes>, seamless: Boolean, channel: String, onProgress: (Int) -> Unit
     ) = withContext(Dispatchers.Main) {
-        val bitrate = (readBitrate(ctx, inputUri) * 1.2f).toInt().coerceIn(4_000_000, 18_000_000)
-        val encFactory = DefaultEncoderFactory.Builder(ctx).setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build()).setEnableFallback(true).build()
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri)).setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless, channel, wmDur)))).build()
+        val (bitrate, totalSec) = readMeta(ctx, inputUri)
+        val targetBitrate = (bitrate * 1.2f).toInt().coerceIn(4_000_000, 18_000_000)
+        val encFactory = DefaultEncoderFactory.Builder(ctx).setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(targetBitrate).build()).setEnableFallback(true).build()
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri)).setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless, channel, totalSec)))).build()
         suspendCancellableCoroutine<Unit> { cont ->
             var poll: Job? = null
             val transformer = Transformer.Builder(ctx).setEncoderFactory(encFactory).addListener(object : Transformer.Listener {
@@ -220,9 +220,14 @@ class VideoProcessService : Service() {
         } catch (_: Exception) { null } finally { runCatching { r.release() } }
     }
 
-    private fun readBitrate(ctx: Context, uri: Uri): Int {
+    private fun readMeta(ctx: Context, uri: Uri): Pair<Int, Float> {
         val r = MediaMetadataRetriever()
-        return try { r.setDataSource(ctx, uri); r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 8_000_000 } catch (_: Exception) { 8_000_000 } finally { runCatching { r.release() } }
+        return try {
+            r.setDataSource(ctx, uri)
+            val br = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 8_000_000
+            val dur = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toFloatOrNull() ?: 10_000f) / 1000f
+            br to dur
+        } catch (_: Exception) { 8_000_000 to 10f } finally { runCatching { r.release() } }
     }
 
     private suspend fun saveToGallery(ctx: Context, src: File): Uri? = withContext(Dispatchers.IO) {
@@ -244,8 +249,7 @@ class VideoProcessService : Service() {
         const val ACTION_CANCEL_ALL = "com.subremover.app.CANCEL_ALL"
         const val ACTION_CANCEL_ITEM = "com.subremover.app.CANCEL_ITEM"
         const val EXTRA_LANG = "extra_lang"; const val EXTRA_AREA = "extra_area"
-        const val EXTRA_SEAMLESS = "extra_seamless"; const val EXTRA_CHANNEL = "extra_channel"
-        const val EXTRA_WM_DUR = "extra_wm_dur"; const val EXTRA_ID = "extra_id"
+        const val EXTRA_SEAMLESS = "extra_seamless"; const val EXTRA_CHANNEL = "extra_channel"; const val EXTRA_ID = "extra_id"
         private const val CH_PROG = "subremover_progress"; private const val CH_DONE = "subremover_done"
         private const val ID_PROG = 1001; private const val ID_DONE = 1002
         private val _queue = MutableStateFlow<List<QueueVideoItem>>(emptyList())
@@ -253,14 +257,13 @@ class VideoProcessService : Service() {
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running.asStateFlow()
 
-        fun startVideos(ctx: Context, uris: List<Uri>, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String, wmDurSec: Float) {
+        fun startVideos(ctx: Context, uris: List<Uri>, lang: SubtitleLanguage, area: ScanArea, seamless: Boolean, channel: String) {
             if (uris.isEmpty()) return
             val clip = ClipData.newRawUri("videos", uris.first())
             for (i in 1 until uris.size) clip.addItem(ClipData.Item(uris[i]))
             val intent = Intent(ctx, VideoProcessService::class.java).apply {
                 action = ACTION_START; clipData = clip; addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                putExtra(EXTRA_LANG, lang.name); putExtra(EXTRA_AREA, area.name); putExtra(EXTRA_SEAMLESS, seamless)
-                putExtra(EXTRA_CHANNEL, channel); putExtra(EXTRA_WM_DUR, wmDurSec)
+                putExtra(EXTRA_LANG, lang.name); putExtra(EXTRA_AREA, area.name); putExtra(EXTRA_SEAMLESS, seamless); putExtra(EXTRA_CHANNEL, channel)
             }
             ContextCompat.startForegroundService(ctx, intent)
         }
