@@ -47,7 +47,6 @@ fun SubRemoverScreen() {
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
-    var wmDurationSec by remember { mutableFloatStateOf(prefs.getFloat("wm_duration_sec", 10f).coerceIn(5f, 25f)) }
     var selectedLang by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
     var selectedArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
     var seamlessMode by remember { mutableStateOf(true) }
@@ -101,13 +100,13 @@ fun SubRemoverScreen() {
             onDismissRequest = { pendingUris = emptyList() },
             title = { Text("Save Confirmation (${pendingUris.size} Video)") },
             text = {
-                Text(if (activeCh.isNotEmpty()) "Channel Name add hai:\n\"$activeCh\"\n\nVideo ke beech me Right se Left (${wmDurationSec.toInt()} sec) chalega."
+                Text(if (activeCh.isNotEmpty()) "Channel Name add hai:\n\"$activeCh\"\n\n3 sec baad Upar-Left se Neeche-Right kone tak jayega."
                 else "Koi Channel Name ON nahi hai! Sirf subtitle remove hoga.")
             },
             confirmButton = {
                 Button(onClick = {
                     val uris = pendingUris; pendingUris = emptyList()
-                    VideoProcessService.startVideos(context, uris, selectedLang, selectedArea, seamlessMode, activeCh, wmDurationSec)
+                    VideoProcessService.startVideos(context, uris, selectedLang, selectedArea, seamlessMode, activeCh)
                 }) { Text("Confirm & Start") }
             },
             dismissButton = { TextButton(onClick = { pendingUris = emptyList() }) { Text("Change") } }
@@ -176,7 +175,7 @@ fun SubRemoverScreen() {
                 Row(modifier = Modifier.fillMaxWidth().clickable { expandChannel = !expandChannel }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("Channel Name", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(if (showWatermark && channelName.isNotBlank()) "${channelName.trim()} (${wmDurationSec.toInt()}s • ON)" else "OFF (Click to set)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (showWatermark && channelName.isNotBlank()) "${channelName.trim()} (ON)" else "OFF (Click to set)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     FilledTonalIconButton(onClick = { expandChannel = !expandChannel }, modifier = Modifier.size(34.dp)) { Text(if (expandChannel) "▲" else "✏️", fontSize = 14.sp) }
                 }
@@ -192,24 +191,9 @@ fun SubRemoverScreen() {
                         onClick = { if (!isRunning) showWatermark = !showWatermark },
                         label = { Text(if (showWatermark && channelName.isNotBlank()) "Show on Video: ON (Tap to Hide)" else "Show on Video: OFF (Tap to Show)", fontSize = 12.sp) }
                     )
-                    Text("Right se Left Speed: ${wmDurationSec.toInt()} sec", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(5, 10, 15, 20, 25).forEach { sec ->
-                            val selected = wmDurationSec.toInt() == sec
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable(enabled = !isRunning) { wmDurationSec = sec.toFloat() }
-                            ) {
-                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 8.dp)) {
-                                    Text("${sec}s", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
                     Button(
                         onClick = {
-                            prefs.edit().putString("channel_name", channelName).putBoolean("show_watermark", showWatermark).putFloat("wm_duration_sec", wmDurationSec).apply()
+                            prefs.edit().putString("channel_name", channelName).putBoolean("show_watermark", showWatermark).apply()
                             expandChannel = false
                         },
                         modifier = Modifier.fillMaxWidth()
