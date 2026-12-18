@@ -53,18 +53,19 @@ class SubtitleRemovalEffect(
             val canvas = Canvas(bmp)
             val flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
             val fillPaint = Paint(flags).apply {
-                color = Color.argb(190, 255, 255, 255)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                color = Color.argb(242, 255, 255, 255)
+                typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = 148f
-                setShadowLayer(12f, 3f, 3f, Color.argb(180, 0, 0, 0))
+                textSize = 180f
+                setShadowLayer(10f, 0f, 4f, Color.argb(180, 0, 0, 0))
             }
-            while (fillPaint.measureText(text) > 1860f && fillPaint.textSize > 44f) fillPaint.textSize -= 6f
+            while (fillPaint.measureText(text) > 1820f && fillPaint.textSize > 48f) fillPaint.textSize -= 6f
             val strokePaint = Paint(fillPaint).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 6f
+                strokeWidth = (fillPaint.textSize * 0.14f).coerceIn(10f, 24f)
                 strokeJoin = Paint.Join.ROUND
-                color = Color.argb(135, 0, 0, 0)
+                strokeCap = Paint.Cap.ROUND
+                color = Color.argb(235, 0, 0, 0)
                 clearShadowLayer()
             }
             val fm = fillPaint.fontMetrics
@@ -223,8 +224,8 @@ class SubtitleRemovalEffect(
                     float p = clamp((uTimeSec - startSec) / max(uTotalSec - startSec, 0.5), 0.0, 1.0);
                     float wmW = 0.34;
                     float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
-                    float wmL = mix(0.02, 0.98 - wmW, p);
-                    float wmB = mix(0.96 - wmH, 0.04, p);
+                    float wmL = mix(0.03, 0.97 - wmW, p);
+                    float wmB = mix(0.95 - wmH, 0.05, p);
                     if (uv.x >= wmL && uv.x <= wmL + wmW && uv.y >= wmB && uv.y <= wmB + wmH) {
                         vec4 wm = texture2D(uWmSampler, vec2((uv.x - wmL) / wmW, 1.0 - (uv.y - wmB) / wmH));
                         outCol = outCol * (1.0 - wm.a) + wm.rgb;
