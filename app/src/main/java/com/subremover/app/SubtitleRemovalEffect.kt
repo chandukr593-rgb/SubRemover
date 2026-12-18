@@ -18,11 +18,11 @@ class SubtitleRemovalEffect(
     private val timeline: List<TimedBoxes>,
     private val seamlessMode: Boolean,
     private val channelName: String = "",
-    private val wmDurationSec: Float = 12f
+    private val totalDurationSec: Float = 10f
 ) : GlEffect {
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
-        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, channelName.trim(), wmDurationSec)
+        return SubtitleShaderProgram(useHdr, timeline, seamlessMode, channelName.trim(), totalDurationSec)
     }
 
     private class SubtitleShaderProgram(
@@ -30,7 +30,7 @@ class SubtitleRemovalEffect(
         private val timeline: List<TimedBoxes>,
         private val seamlessMode: Boolean,
         private val channelName: String,
-        private val wmDurationSec: Float
+        private val totalDurationSec: Float
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
@@ -52,11 +52,11 @@ class SubtitleRemovalEffect(
             val bmp = Bitmap.createBitmap(1024, 128, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(170, 255, 255, 255)
+                color = Color.argb(180, 255, 255, 255)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = 68f
-                setShadowLayer(8f, 2f, 2f, Color.argb(180, 0, 0, 0))
+                textSize = 72f
+                setShadowLayer(8f, 2f, 2f, Color.argb(190, 0, 0, 0))
             }
             while (paint.measureText(text) > 940f && paint.textSize > 24f) paint.textSize -= 4f
             val fm = paint.fontMetrics
@@ -86,7 +86,7 @@ class SubtitleRemovalEffect(
                 glProgram.setSamplerTexIdUniform("uWmSampler", if (watermarkTexId != 0) watermarkTexId else inputTexId, 1)
                 glProgram.setIntUniform("uHasWm", if (watermarkTexId != 0) 1 else 0)
                 glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000.0f)
-                glProgram.setFloatUniform("uWmDuration", wmDurationSec.coerceIn(5f, 25f))
+                glProgram.setFloatUniform("uTotalSec", totalDurationSec.coerceAtLeast(1f))
                 glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
                 glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(12))
@@ -141,7 +141,7 @@ class SubtitleRemovalEffect(
             uniform sampler2D uWmSampler;
             uniform int uHasWm;
             uniform float uTimeSec;
-            uniform float uWmDuration;
+            uniform float uTotalSec;
             uniform vec2 uTexSize;
             uniform int uSeamless;
             uniform int uBoxCount;
@@ -206,11 +206,13 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > best) { best = m; box = uBox10; } }
                 if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
                 if (best > 0.001) outCol = mix(outCol, (uSeamless == 1) ? sampleSeamlessFill(uv, box) : sampleSoftBlur(uv), best);
-                if (uHasWm == 1) {
-                    float wmW = 0.65;
+                float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
+                if (uHasWm == 1 && uTimeSec >= startSec) {
+                    float p = clamp((uTimeSec - startSec) / max(uTotalSec - startSec, 0.5), 0.0, 1.0);
+                    float wmW = 0.34;
                     float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
-                    float wmL = mix(1.0, -wmW, clamp(uTimeSec / max(uWmDuration, 1.0), 0.0, 1.0));
-                    float wmB = 0.5 - wmH * 0.5;
+                    float wmL = mix(0.02, 0.98 - wmW, p);
+                    float wmB = mix(0.96 - wmH, 0.04, p);
                     if (uv.x >= wmL && uv.x <= wmL + wmW && uv.y >= wmB && uv.y <= wmB + wmH) {
                         vec4 wm = texture2D(uWmSampler, vec2((uv.x - wmL) / wmW, 1.0 - (uv.y - wmB) / wmH));
                         outCol = outCol * (1.0 - wm.a) + wm.rgb;
