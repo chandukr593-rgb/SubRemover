@@ -49,26 +49,38 @@ class SubtitleRemovalEffect(
         }
 
         private fun createWatermarkTexture(text: String): Int {
-            val bmp = Bitmap.createBitmap(1024, 128, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(2048, 256, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.argb(180, 255, 255, 255)
+            val flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
+            val fillPaint = Paint(flags).apply {
+                color = Color.argb(190, 255, 255, 255)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
-                textSize = 72f
-                setShadowLayer(8f, 2f, 2f, Color.argb(190, 0, 0, 0))
+                textSize = 148f
+                setShadowLayer(12f, 3f, 3f, Color.argb(180, 0, 0, 0))
             }
-            while (paint.measureText(text) > 940f && paint.textSize > 24f) paint.textSize -= 4f
-            val fm = paint.fontMetrics
-            canvas.drawText(text, 512f, 64f - (fm.ascent + fm.descent) * 0.5f, paint)
+            while (fillPaint.measureText(text) > 1860f && fillPaint.textSize > 44f) fillPaint.textSize -= 6f
+            val strokePaint = Paint(fillPaint).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 6f
+                strokeJoin = Paint.Join.ROUND
+                color = Color.argb(135, 0, 0, 0)
+                clearShadowLayer()
+            }
+            val fm = fillPaint.fontMetrics
+            val cy = 128f - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(text, 1024f, cy, strokePaint)
+            canvas.drawText(text, 1024f, cy, fillPaint)
+
             val texIds = IntArray(1)
             GLES20.glGenTextures(1, texIds, 0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
-            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
             GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
             bmp.recycle()
             return texIds[0]
         }
