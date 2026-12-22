@@ -55,13 +55,16 @@ fun SubRemoverScreen() {
     var expandChannel by remember { mutableStateOf(false) }
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cancelTargetId by remember { mutableStateOf<String?>(null) }
+    var cacheText by remember { mutableStateOf(VideoProcessService.getCacheSizeText(context)) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
     var isUpdating by remember { mutableStateOf(false) }
     var updatePct by remember { mutableIntStateOf(0) }
     var updateErr by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { updateInfo = AppUpdater.checkForUpdate() }
+    LaunchedEffect(queue.size, isRunning, isUpdating) { cacheText = VideoProcessService.getCacheSizeText(context) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
         if (uris.isNotEmpty()) pendingUris = uris
@@ -72,11 +75,11 @@ fun SubRemoverScreen() {
     if (updateInfo != null) {
         val info = updateInfo!!
         AlertDialog(
-            onDismissRequest = { if (!isUpdating) updateInfo = null },
-            title = { Text("New Update Available (v${info.versionName})") },
+            onDismissRequest = {},
+            title = { Text("Update Zaroori Hai (v${info.versionName})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Naya version aa gaya hai! 1 click me update karein.")
+                    Text("Naya update aa gaya hai! Aage kaam karne ke liye pehle app update karein.")
                     if (isUpdating) { LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth()); Text("Downloading... $updatePct%") }
                     if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error)
                 }
@@ -86,11 +89,10 @@ fun SubRemoverScreen() {
                     isUpdating = true; updateErr = null; updatePct = 0
                     scope.launch {
                         val err = AppUpdater.downloadAndInstall(context, info.apkUrl) { updatePct = it }
-                        isUpdating = false; if (err != null) updateErr = err else updateInfo = null
+                        isUpdating = false; if (err != null) updateErr = err
                     }
                 }) { Text(if (isUpdating) "Downloading..." else "Update Now") }
-            },
-            dismissButton = { if (!isUpdating) TextButton(onClick = { updateInfo = null }) { Text("Later") } }
+            }
         )
     }
 
@@ -130,18 +132,38 @@ fun SubRemoverScreen() {
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                         val msg = VideoProcessService.clearDoneAndCache(context)
+                        cacheText = VideoProcessService.getCacheSizeText(context)
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
-                ) { Text("🗑️ Clear", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
-                Text("SubRemover", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                ) { Text("🗑️ $cacheText", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) }
+                Text("SubRemover", fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
-            Text("v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = if (updateInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) {
+                    isCheckingUpdate = true
+                    scope.launch {
+                        val res = AppUpdater.checkForUpdate()
+                        isCheckingUpdate = false
+                        if (res != null) updateInfo = res
+                        else Toast.makeText(context, "Latest version installed ✓", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) {
+                Text(
+                    text = if (isCheckingUpdate) "🔄 ..." else if (updateInfo != null) "⬆️ Update" else "🔄 v${BuildConfig.VERSION_NAME}",
+                    fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (updateInfo != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -149,7 +171,7 @@ fun SubRemoverScreen() {
                 Row(modifier = Modifier.fillMaxWidth().clickable { expandSub = !expandSub }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("Subtitle Language", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("${if (selectedLang == SubtitleLanguage.ENGLISH) "English" else "Hindi"} • ${if (selectedArea == ScanArea.BOTTOM_HALF) "Bottom 65%" else "Full Screen"} • ${if (seamlessMode) "Seamless" else "Blur"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${if (selectedLang == SubtitleLanguage.ENGLISH) "English" else "Hindi"} • ${if (selectedArea == ScanArea.BOTTOM_HALF) "Bottom" else "Full Screen"} • ${if (seamlessMode) "Seamless" else "Blur"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     FilledTonalIconButton(onClick = { expandSub = !expandSub }, modifier = Modifier.size(34.dp)) { Text(if (expandSub) "▲" else "⚙️", fontSize = 14.sp) }
                 }
@@ -159,7 +181,7 @@ fun SubRemoverScreen() {
                         FilterChip(selected = selectedLang == SubtitleLanguage.HINDI, onClick = { if (!isRunning) selectedLang = SubtitleLanguage.HINDI }, label = { Text("Hindi", fontSize = 12.sp) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = selectedArea == ScanArea.BOTTOM_HALF, onClick = { if (!isRunning) selectedArea = ScanArea.BOTTOM_HALF }, label = { Text("Bottom 65%", fontSize = 12.sp) })
+                        FilterChip(selected = selectedArea == ScanArea.BOTTOM_HALF, onClick = { if (!isRunning) selectedArea = ScanArea.BOTTOM_HALF }, label = { Text("Bottom", fontSize = 12.sp) })
                         FilterChip(selected = selectedArea == ScanArea.FULL_SCREEN, onClick = { if (!isRunning) selectedArea = ScanArea.FULL_SCREEN }, label = { Text("Full Screen", fontSize = 12.sp) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -181,8 +203,7 @@ fun SubRemoverScreen() {
                 }
                 if (expandChannel) {
                     OutlinedTextField(
-                        value = channelName,
-                        onValueChange = { channelName = it },
+                        value = channelName, onValueChange = { channelName = it },
                         placeholder = { Text("Channel Name likhein...", fontSize = 13.sp) },
                         singleLine = true, enabled = !isRunning, modifier = Modifier.fillMaxWidth()
                     )
@@ -205,9 +226,11 @@ fun SubRemoverScreen() {
         val activeCount = queue.count { !it.isDone }
         Button(
             onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) },
-            enabled = activeCount < 5,
+            enabled = activeCount < 5 && updateInfo == null,
             modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) { Text(if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)") }
+        ) {
+            Text(if (updateInfo != null) "Pehle App Update Karein" else if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)")
+        }
 
         queue.forEach { item ->
             Card(modifier = Modifier.fillMaxWidth()) {
