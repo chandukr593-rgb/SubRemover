@@ -26,9 +26,11 @@ object AppUpdater {
     suspend fun checkForUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
         try {
             val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 5000
+                connectTimeout = 10000
+                readTimeout = 10000
+                useCaches = false
                 setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", "SubRemover-Android")
             }
             if (conn.responseCode != 200) {
@@ -84,6 +86,7 @@ object AppUpdater {
                 conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15000
                     readTimeout = 15000
+                    useCaches = false
                     instanceFollowRedirects = false
                     setRequestProperty("User-Agent", "SubRemover-Android")
                 }
