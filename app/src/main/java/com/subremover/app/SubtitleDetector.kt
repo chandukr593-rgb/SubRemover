@@ -25,7 +25,7 @@ object SubtitleDetector {
     private const val SAMPLE_STEP_US = 50_000L
     private const val SAMPLE_STEP_MS = 50L
     private const val PRE_ROLL_MS = 100L
-    private const val POST_ROLL_MS = 100L
+    private const val POST_ROLL_MS = 150L
     private const val MAX_GAP_BRIDGE = 2
     private const val MAX_BOXES = 12
 
@@ -230,7 +230,7 @@ object SubtitleDetector {
             val boxes = expanded[idx]
             if (boxes.isEmpty()) null else {
                 val sPad = if (idx == 0 || expanded[idx - 1].isEmpty()) PRE_ROLL_MS else half
-                val ePad = if (idx == expanded.lastIndex || expanded[idx + 1].isEmpty()) POST_ROLL_MS else (SAMPLE_STEP_MS + half)
+                val ePad = if (idx >= expanded.size - 3) 500L else if (expanded[idx + 1].isEmpty()) POST_ROLL_MS else (SAMPLE_STEP_MS + half)
                 TimedBoxes(max(0L, timeMs - sPad), timeMs + ePad, boxes)
             }
         }
