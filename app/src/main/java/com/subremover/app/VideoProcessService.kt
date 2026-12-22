@@ -272,12 +272,24 @@ class VideoProcessService : Service() {
             ctx.startService(Intent(ctx, VideoProcessService::class.java).apply { action = ACTION_CANCEL_ITEM; putExtra(EXTRA_ID, id) })
         }
 
+        private fun dirSize(f: File): Long {
+            if (!f.exists()) return 0L
+            if (!f.isDirectory) return f.length()
+            var total = 0L; f.listFiles()?.forEach { total += dirSize(it) }
+            return total
+        }
+
+        fun getCacheSizeText(ctx: Context): String {
+            val mb10 = (dirSize(ctx.cacheDir) * 10L) / (1024L * 1024L)
+            return if (mb10 > 0L) "${mb10 / 10}.${mb10 % 10} MB" else "0 MB"
+        }
+
         fun clearDoneAndCache(ctx: Context): String {
             _queue.value = _queue.value.filter { !it.isDone }
             var bytes = 0L
             ctx.cacheDir.listFiles()?.forEach { f ->
                 if (!(_running.value && f.name.startsWith("subremoved_"))) {
-                    bytes += f.length(); f.deleteRecursively()
+                    bytes += dirSize(f); f.deleteRecursively()
                 }
             }
             val mb10 = (bytes * 10L) / (1024L * 1024L)
