@@ -66,6 +66,17 @@ fun SubRemoverScreen() {
     LaunchedEffect(Unit) { updateInfo = AppUpdater.checkForUpdate() }
     LaunchedEffect(queue.size, isRunning, isUpdating) { cacheText = VideoProcessService.getCacheSizeText(context) }
 
+    fun manualCheckUpdate() {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        scope.launch {
+            val res = AppUpdater.checkForUpdate()
+            isCheckingUpdate = false
+            if (res != null) updateInfo = res
+            else Toast.makeText(context, "Latest version v${BuildConfig.VERSION_NAME} installed ✓", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
         if (uris.isNotEmpty()) pendingUris = uris
     }
@@ -146,21 +157,13 @@ fun SubRemoverScreen() {
             }
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (updateInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) {
-                    isCheckingUpdate = true
-                    scope.launch {
-                        val res = AppUpdater.checkForUpdate()
-                        isCheckingUpdate = false
-                        if (res != null) updateInfo = res
-                        else Toast.makeText(context, "Latest version installed ✓", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                color = if (updateInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) { manualCheckUpdate() }
             ) {
                 Text(
-                    text = if (isCheckingUpdate) "🔄 ..." else if (updateInfo != null) "⬆️ Update" else "🔄 v${BuildConfig.VERSION_NAME}",
+                    text = if (isCheckingUpdate) "🔄 Checking..." else if (updateInfo != null) "⬆️ Update Now" else "🔄 Check Update",
                     fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
-                    color = if (updateInfo != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (updateInfo != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
@@ -258,7 +261,7 @@ fun SubRemoverScreen() {
         TextButton(
             onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.fromParts("package", context.packageName, null) }) },
             modifier = Modifier.align(Alignment.CenterHorizontally)
-        ) { Text("Background Speed Boost: Battery -> Unrestricted karein", fontSize = 12.sp) }
+        ) { Text("v${BuildConfig.VERSION_NAME} • Background Speed Boost (Battery)", fontSize = 12.sp) }
     }
 }
 
