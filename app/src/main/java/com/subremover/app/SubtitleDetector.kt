@@ -23,7 +23,7 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 50_000L
     private const val SAMPLE_STEP_MS = 50L
-    private const val HEARTBEAT_US = 180_000L
+    private const val HEARTBEAT_US = 120_000L
     private const val PRE_ROLL_MS = 100L
     private const val POST_ROLL_MS = 150L
     private const val MAX_GAP_BRIDGE = 2
@@ -37,7 +37,7 @@ object SubtitleDetector {
             SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
         }
         try {
-            val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.62f else 0.0f
+            val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.55f else 0.0f
             val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, recognizer, topRatio, onProgress) }.getOrNull()
             val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
             else scanFallbackRetriever(context, videoUri, recognizer, topRatio, onProgress).toMutableList()
@@ -129,8 +129,8 @@ object SubtitleDetector {
 
     private fun sigChanged(a: IntArray, b: IntArray): Boolean {
         var sum = 0; var changed = 0
-        for (i in a.indices) { val d = abs(a[i] - b[i]); sum += d; if (d >= 16) changed++ }
-        return changed >= 2 || (sum / a.size) >= 4
+        for (i in a.indices) { val d = abs(a[i] - b[i]); sum += d; if (d >= 10) changed++ }
+        return changed >= 1 || (sum / a.size) >= 3
     }
 
     private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float): Bitmap {
@@ -182,7 +182,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, topRatio: Float): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.028f; val padY = 0.011f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.036f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
