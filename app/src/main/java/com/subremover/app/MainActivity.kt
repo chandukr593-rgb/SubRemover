@@ -44,6 +44,7 @@ fun SubRemoverScreen() {
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
     val queue by VideoProcessService.queue.collectAsState()
     val isRunning by VideoProcessService.running.collectAsState()
+    val dlState by AppUpdater.downloadState.collectAsState()
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
@@ -59,12 +60,9 @@ fun SubRemoverScreen() {
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
-    var isUpdating by remember { mutableStateOf(false) }
-    var updatePct by remember { mutableIntStateOf(0) }
-    var updateErr by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { updateInfo = AppUpdater.checkForUpdate() }
-    LaunchedEffect(queue.size, isRunning, isUpdating) { cacheText = VideoProcessService.getCacheSizeText(context) }
+    LaunchedEffect(queue.size, isRunning, dlState.isDownloading) { cacheText = VideoProcessService.getCacheSizeText(context) }
 
     fun manualCheckUpdate() {
         if (isCheckingUpdate) return
@@ -85,24 +83,28 @@ fun SubRemoverScreen() {
 
     if (updateInfo != null) {
         val info = updateInfo!!
+        val savedPct = AppUpdater.getSavedProgress(context, info.versionCode)
+        val shownPct = if (dlState.isDownloading || dlState.progress > 0) dlState.progress else savedPct
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Update Zaroori Hai (v${info.versionName})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Naya update aa gaya hai! Aage kaam karne ke liye pehle app update karein.")
-                    if (isUpdating) { LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth()); Text("Downloading... $updatePct%") }
-                    if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error)
+                    Text("Naya update aa gaya hai! Back karne par bhi download chalta rahega aur wahi % se resume hoga.")
+                    if (dlState.isDownloading || shownPct > 0) {
+                        LinearProgressIndicator(progress = { shownPct / 100f }, modifier = Modifier.fillMaxWidth())
+                        Text(if (dlState.isDownloading) "Fast Downloading... $shownPct%" else "Saved: $shownPct% (Resume ready)")
+                    }
+                    if (dlState.error != null) Text(dlState.error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                Button(enabled = !isUpdating, onClick = {
-                    isUpdating = true; updateErr = null; updatePct = 0
-                    scope.launch {
-                        val err = AppUpdater.downloadAndInstall(context, info.apkUrl) { updatePct = it }
-                        isUpdating = false; if (err != null) updateErr = err
-                    }
-                }) { Text(if (isUpdating) "Downloading..." else "Update Now") }
+                Button(
+                    enabled = !dlState.isDownloading,
+                    onClick = { VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl) }
+                ) {
+                    Text(if (dlState.isDownloading) "Downloading $shownPct%" else if (shownPct > 0) "Resume ($shownPct%)" else "Update Now")
+                }
             }
         )
     }
@@ -145,8 +147,7 @@ fun SubRemoverScreen() {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.secondaryContainer,
                     modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
                         val msg = VideoProcessService.clearDoneAndCache(context)
                         cacheText = VideoProcessService.getCacheSizeText(context)
