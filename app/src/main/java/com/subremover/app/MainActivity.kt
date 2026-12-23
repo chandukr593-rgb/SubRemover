@@ -3,6 +3,7 @@ package com.subremover.app
 import android.Manifest
 import android.content.*
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -44,12 +45,14 @@ fun SubRemoverScreen() {
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
     val queue by VideoProcessService.queue.collectAsState()
     val isRunning by VideoProcessService.running.collectAsState()
+    val history by VideoProcessService.history.collectAsState()
     val dlState by AppUpdater.downloadState.collectAsState()
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
     var selectedLang by remember { mutableStateOf(SubtitleLanguage.ENGLISH) }
     var selectedArea by remember { mutableStateOf(ScanArea.BOTTOM_HALF) }
+    var selectedSpeed by remember { mutableStateOf(ScanSpeed.DEEP) }
     var seamlessMode by remember { mutableStateOf(true) }
 
     var expandSub by remember { mutableStateOf(false) }
@@ -61,8 +64,8 @@ fun SubRemoverScreen() {
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { updateInfo = AppUpdater.checkForUpdate() }
-    LaunchedEffect(queue.size, isRunning, dlState.isDownloading) { cacheText = VideoProcessService.getCacheSizeText(context) }
+    LaunchedEffect(Unit) { VideoProcessService.loadHistory(context); updateInfo = AppUpdater.checkForUpdate() }
+    LaunchedEffect(queue.size, history.size, isRunning, dlState.isDownloading) { cacheText = VideoProcessService.getCacheSizeText(context) }
 
     fun manualCheckUpdate() {
         if (isCheckingUpdate) return
@@ -75,9 +78,7 @@ fun SubRemoverScreen() {
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris ->
-        if (uris.isNotEmpty()) pendingUris = uris
-    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(5)) { uris -> if (uris.isNotEmpty()) pendingUris = uris }
     fun openPicker() { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { openPicker() }
 
@@ -99,10 +100,7 @@ fun SubRemoverScreen() {
                 }
             },
             confirmButton = {
-                Button(
-                    enabled = !dlState.isDownloading,
-                    onClick = { VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl) }
-                ) {
+                Button(enabled = !dlState.isDownloading, onClick = { VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl) }) {
                     Text(if (dlState.isDownloading) "Downloading $shownPct%" else if (shownPct > 0) "Resume ($shownPct%)" else "Update Now")
                 }
             }
@@ -114,14 +112,11 @@ fun SubRemoverScreen() {
         AlertDialog(
             onDismissRequest = { pendingUris = emptyList() },
             title = { Text("Save Confirmation (${pendingUris.size} Video)") },
-            text = {
-                Text(if (activeCh.isNotEmpty()) "Channel Name add hai:\n\"$activeCh\"\n\n3 sec baad Upar-Left se Neeche-Right kone tak jayega."
-                else "Koi Channel Name ON nahi hai! Sirf subtitle remove hoga.")
-            },
+            text = { Text(if (activeCh.isNotEmpty()) "Channel Name add hai:\n\"$activeCh\"\n\n3 sec baad Upar-Left se Neeche-Right kone tak jayega." else "Koi Channel Name ON nahi hai! Sirf subtitle remove hoga.") },
             confirmButton = {
                 Button(onClick = {
                     val uris = pendingUris; pendingUris = emptyList()
-                    VideoProcessService.startVideos(context, uris, selectedLang, selectedArea, seamlessMode, activeCh)
+                    VideoProcessService.startVideos(context, uris, selectedLang, selectedArea, selectedSpeed, seamlessMode, activeCh)
                 }) { Text("Confirm & Start") }
             },
             dismissButton = { TextButton(onClick = { pendingUris = emptyList() }) { Text("Change") } }
@@ -135,8 +130,7 @@ fun SubRemoverScreen() {
             text = { Text("Kya aap ye kaam cancel karna chahte hain? Dobara karne ke liye video phir se dalna padega.") },
             confirmButton = {
                 Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error), onClick = {
-                    val id = cancelTargetId!!; cancelTargetId = null
-                    VideoProcessService.cancelItem(context, id)
+                    val id = cancelTargetId!!; cancelTargetId = null; VideoProcessService.cancelItem(context, id)
                 }) { Text("Haan, Cancel") }
             },
             dismissButton = { TextButton(onClick = { cancelTargetId = null }) { Text("Nahi") } }
@@ -162,7 +156,7 @@ fun SubRemoverScreen() {
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) { manualCheckUpdate() }
             ) {
                 Text(
-                    text = if (isCheckingUpdate) "🔄 Checking..." else if (updateInfo != null) "⬆️ Update Now" else "🔄 Check Update",
+                    if (isCheckingUpdate) "🔄 Checking..." else if (updateInfo != null) "⬆️ Update Now" else "🔄 Check Update",
                     fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
                     color = if (updateInfo != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -171,11 +165,11 @@ fun SubRemoverScreen() {
         }
 
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(modifier = Modifier.fillMaxWidth().clickable { expandSub = !expandSub }, horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("Subtitle Language", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("${if (selectedLang == SubtitleLanguage.ENGLISH) "English" else "Hindi"} • ${if (selectedArea == ScanArea.BOTTOM_HALF) "Bottom" else "Full Screen"} • ${if (seamlessMode) "Seamless" else "Blur"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${if (selectedLang == SubtitleLanguage.ENGLISH) "English" else "Hindi"} • ${if (selectedArea == ScanArea.BOTTOM_HALF) "Bottom" else "Full"} • ${if (selectedSpeed == ScanSpeed.DEEP) "Deep (0 Miss)" else "Fast"} • ${if (seamlessMode) "Seamless" else "Blur"}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     FilledTonalIconButton(onClick = { expandSub = !expandSub }, modifier = Modifier.size(34.dp)) { Text(if (expandSub) "▲" else "⚙️", fontSize = 14.sp) }
                 }
@@ -187,6 +181,10 @@ fun SubRemoverScreen() {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = selectedArea == ScanArea.BOTTOM_HALF, onClick = { if (!isRunning) selectedArea = ScanArea.BOTTOM_HALF }, label = { Text("Bottom", fontSize = 12.sp) })
                         FilterChip(selected = selectedArea == ScanArea.FULL_SCREEN, onClick = { if (!isRunning) selectedArea = ScanArea.FULL_SCREEN }, label = { Text("Full Screen", fontSize = 12.sp) })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = selectedSpeed == ScanSpeed.DEEP, onClick = { if (!isRunning) selectedSpeed = ScanSpeed.DEEP }, label = { Text("Deep (0 Miss)", fontSize = 12.sp) })
+                        FilterChip(selected = selectedSpeed == ScanSpeed.FAST, onClick = { if (!isRunning) selectedSpeed = ScanSpeed.FAST }, label = { Text("Fast Scan", fontSize = 12.sp) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(selected = seamlessMode, onClick = { if (!isRunning) seamlessMode = true }, label = { Text("Seamless", fontSize = 12.sp) })
@@ -206,33 +204,15 @@ fun SubRemoverScreen() {
                     FilledTonalIconButton(onClick = { expandChannel = !expandChannel }, modifier = Modifier.size(34.dp)) { Text(if (expandChannel) "▲" else "✏️", fontSize = 14.sp) }
                 }
                 if (expandChannel) {
-                    OutlinedTextField(
-                        value = channelName, onValueChange = { channelName = it },
-                        placeholder = { Text("Channel Name likhein...", fontSize = 13.sp) },
-                        singleLine = true, enabled = !isRunning, modifier = Modifier.fillMaxWidth()
-                    )
-                    FilterChip(
-                        selected = showWatermark && channelName.isNotBlank(),
-                        onClick = { if (!isRunning) showWatermark = !showWatermark },
-                        label = { Text(if (showWatermark && channelName.isNotBlank()) "Show on Video: ON (Tap to Hide)" else "Show on Video: OFF (Tap to Show)", fontSize = 12.sp) }
-                    )
-                    Button(
-                        onClick = {
-                            prefs.edit().putString("channel_name", channelName).putBoolean("show_watermark", showWatermark).apply()
-                            expandChannel = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Save") }
+                    OutlinedTextField(value = channelName, onValueChange = { channelName = it }, placeholder = { Text("Channel Name likhein...", fontSize = 13.sp) }, singleLine = true, enabled = !isRunning, modifier = Modifier.fillMaxWidth())
+                    FilterChip(selected = showWatermark && channelName.isNotBlank(), onClick = { if (!isRunning) showWatermark = !showWatermark }, label = { Text(if (showWatermark && channelName.isNotBlank()) "Show on Video: ON (Tap to Hide)" else "Show on Video: OFF (Tap to Show)", fontSize = 12.sp) })
+                    Button(onClick = { prefs.edit().putString("channel_name", channelName).putBoolean("show_watermark", showWatermark).apply(); expandChannel = false }, modifier = Modifier.fillMaxWidth()) { Text("Save") }
                 }
             }
         }
 
         val activeCount = queue.count { !it.isDone }
-        Button(
-            onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) },
-            enabled = activeCount < 5 && updateInfo == null,
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) {
+        Button(onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) }, enabled = activeCount < 5 && updateInfo == null, modifier = Modifier.fillMaxWidth().height(48.dp)) {
             Text(if (updateInfo != null) "Pehle App Update Karein" else if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)")
         }
 
@@ -240,29 +220,38 @@ fun SubRemoverScreen() {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(modifier = Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                        if (item.thumb != null) Image(bitmap = item.thumb.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        else Text("🎬", fontSize = 20.sp)
+                        if (item.thumb != null) Image(bitmap = item.thumb.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else Text("🎬", fontSize = 20.sp)
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(item.status, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("${item.progress}%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text(item.status, fontSize = 13.sp, fontWeight = FontWeight.Medium); Text("${item.progress}%", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         LinearProgressIndicator(progress = { item.progress / 100f }, modifier = Modifier.fillMaxWidth())
                     }
-                    if (!item.isDone) {
-                        IconButton(onClick = { cancelTargetId = item.id }, modifier = Modifier.size(34.dp)) {
-                            Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                    if (!item.isDone) IconButton(onClick = { cancelTargetId = item.id }, modifier = Modifier.size(34.dp)) { Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        }
+
+        if (history.isNotEmpty()) {
+            Text("History (${history.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+            history.forEach { h ->
+                val bmp = remember(h.thumbPath) { if (h.thumbPath.isNotEmpty()) BitmapFactory.decodeFile(h.thumbPath) else null }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                            if (bmp != null) Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else Text("🎬", fontSize = 18.sp)
                         }
+                        Text(h.status, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (h.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                        Text(h.durationText, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
-        TextButton(
-            onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.fromParts("package", context.packageName, null) }) },
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        ) { Text("v${BuildConfig.VERSION_NAME} • Background Speed Boost (Battery)", fontSize = 12.sp) }
+        TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.fromParts("package", context.packageName, null) }) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+            Text("v${BuildConfig.VERSION_NAME} • Background Speed Boost (Battery)", fontSize = 12.sp)
+        }
     }
 }
 
