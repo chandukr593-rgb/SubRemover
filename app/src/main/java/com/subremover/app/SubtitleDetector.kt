@@ -12,8 +12,7 @@ import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.*
 import kotlin.coroutines.*
-import kotlin.math.max
-import kotlin.math.min
+import kotlin.math.*
 
 data class GlBox(val left: Float, val bottom: Float, val right: Float, val top: Float)
 data class TimedBoxes(val startMs: Long, val endMs: Long, val boxes: List<GlBox>)
@@ -24,6 +23,7 @@ object SubtitleDetector {
 
     private const val SAMPLE_STEP_US = 50_000L
     private const val SAMPLE_STEP_MS = 50L
+    private const val HEARTBEAT_US = 180_000L
     private const val PRE_ROLL_MS = 100L
     private const val POST_ROLL_MS = 150L
     private const val MAX_GAP_BRIDGE = 2
@@ -61,37 +61,44 @@ object SubtitleDetector {
         if (trackIndex < 0 || format == null) { extractor.release(); return emptyList() }
         extractor.selectTrack(trackIndex)
         val mime = format.getString(MediaFormat.KEY_MIME)!!
-        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else readDurationUs(context, uri)
-        val rotation = readRotation(context, uri, format)
+        val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else readDurationUs(context, uri)
+        val rot = readRotation(context, uri, format)
         val codec = MediaCodec.createDecoderByType(mime)
         val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
         try {
             codec.configure(format, null, null, 0); codec.start()
             val info = MediaCodec.BufferInfo()
-            var inputDone = false; var outputDone = false; var lastSampleUs = -1L
-            while (!outputDone) {
+            var inDone = false; var outDone = false
+            var lastSampleUs = -1L; var lastOcrUs = -1L
+            var prevSig: IntArray? = null; var lastBoxes: List<GlBox> = emptyList()
+            while (!outDone) {
                 coroutineContext.ensureActive()
-                if (!inputDone) {
+                if (!inDone) {
                     val inIdx = codec.dequeueInputBuffer(5_000L)
                     if (inIdx >= 0) {
                         val size = extractor.readSampleData(codec.getInputBuffer(inIdx)!!, 0)
-                        if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputDone = true }
+                        if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
                         else { codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0); extractor.advance() }
                     }
                 }
                 val outIdx = codec.dequeueOutputBuffer(info, 5_000L)
                 if (outIdx >= 0) {
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
                     val ptsUs = info.presentationTimeUs
                     if (info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= SAMPLE_STEP_US)) {
                         val img = codec.getOutputImage(outIdx)
                         if (img != null) {
-                            val bmp = cropYToBitmap(img, rotation, topRatio)
-                            val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                            rawFrames.add((ptsUs / 1000L) to extractBoxes(text, bmp.width, bmp.height, topRatio))
-                            bmp.recycle()
+                            val sig = computeBottomYSig(img, rot, topRatio)
+                            val needOcr = prevSig == null || (ptsUs - lastOcrUs) >= HEARTBEAT_US || sigChanged(sig, prevSig!!)
+                            val boxes = if (needOcr) {
+                                val bmp = cropYToBitmap(img, rot, topRatio)
+                                val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                                lastOcrUs = ptsUs; prevSig = sig
+                                extractBoxes(text, bmp.width, bmp.height, topRatio).also { lastBoxes = it; bmp.recycle() }
+                            } else lastBoxes
+                            rawFrames.add((ptsUs / 1000L) to boxes)
                             lastSampleUs = ptsUs
-                            if (durationUs > 0L) onProgress(((ptsUs * 100L) / durationUs).toInt().coerceIn(0, 100))
+                            if (durUs > 0L) onProgress(((ptsUs * 100L) / durUs).toInt().coerceIn(0, 100))
                         }
                     }
                     codec.releaseOutputBuffer(outIdx, false)
@@ -101,30 +108,46 @@ object SubtitleDetector {
         return rawFrames
     }
 
-    private fun cropYToBitmap(img: Image, rotation: Int, topRatio: Float): Bitmap {
-        val rawW = img.width; val rawH = img.height
-        val uw = if (rotation == 90 || rotation == 270) rawH else rawW
-        val uh = if (rotation == 90 || rotation == 270) rawW else rawH
-        val uyStart = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-        val step = if (uw > 1200) 2 else 1
-        val outW = max(1, uw / step); val outH = max(1, (uh - uyStart) / step)
-        val plane = img.planes[0]; val buf = plane.buffer; val rs = plane.rowStride; val ps = plane.pixelStride; val lim = buf.limit()
+    private fun computeBottomYSig(img: Image, rot: Int, topRatio: Float): IntArray {
+        val rw = img.width; val rh = img.height
+        val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
+        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1); val roiH = max(1, uh - y0)
+        val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
+        val sig = IntArray(240); var idx = 0
+        for (gy in 0 until 12) {
+            val uy = y0 + ((gy + 0.5f) * roiH / 12f).toInt().coerceIn(0, roiH - 1)
+            for (gx in 0 until 20) {
+                val ux = ((gx + 0.5f) * uw / 20f).toInt().coerceIn(0, uw - 1)
+                val rx: Int; val ry: Int
+                when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; 270 -> { rx = rw - 1 - uy; ry = ux }; else -> { rx = ux; ry = uy } }
+                val pos = ry * rs + rx * ps
+                sig[idx++] = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
+            }
+        }
+        return sig
+    }
+
+    private fun sigChanged(a: IntArray, b: IntArray): Boolean {
+        var sum = 0; var changed = 0
+        for (i in a.indices) { val d = abs(a[i] - b[i]); sum += d; if (d >= 16) changed++ }
+        return changed >= 2 || (sum / a.size) >= 4
+    }
+
+    private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float): Bitmap {
+        val rw = img.width; val rh = img.height
+        val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
+        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1); val step = if (uw > 1200) 2 else 1
+        val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
+        val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
         val px = IntArray(outW * outH)
         for (oy in 0 until outH) {
-            val uy = uyStart + oy * step
-            val rowOff = oy * outW
+            val uy = y0 + oy * step; val off = oy * outW
             for (ox in 0 until outW) {
-                val ux = ox * step
-                val rx: Int; val ry: Int
-                when (rotation) {
-                    90 -> { rx = uy; ry = rawH - 1 - ux }
-                    180 -> { rx = rawW - 1 - ux; ry = rawH - 1 - uy }
-                    270 -> { rx = rawW - 1 - uy; ry = ux }
-                    else -> { rx = ux; ry = uy }
-                }
+                val ux = ox * step; val rx: Int; val ry: Int
+                when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; 270 -> { rx = rw - 1 - uy; ry = ux }; else -> { rx = ux; ry = uy } }
                 val pos = ry * rs + rx * ps
-                val yVal = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
-                px[rowOff + ox] = (0xFF shl 24) or (yVal shl 16) or (yVal shl 8) or yVal
+                val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
+                px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
             }
         }
         return Bitmap.createBitmap(px, outW, outH, Bitmap.Config.ARGB_8888)
@@ -163,13 +186,11 @@ object SubtitleDetector {
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
-                if (txt.count { it.isLetterOrDigit() } < 1) continue
-                if (txt.startsWith("@") || txt.startsWith("#")) continue
+                if (txt.count { it.isLetterOrDigit() } < 1 || txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
                 if (boxH > 0.14f || boxH < 0.009f) continue
-                val cx = (b.left + b.right) * 0.5f / w
-                val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
+                val cx = (b.left + b.right) * 0.5f / w; val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
                 if (cx < 0.22f && cy > 0.88f) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
@@ -186,11 +207,9 @@ object SubtitleDetector {
         for (curr in rects.sortedWith(compareBy({ it[1] }, { it[0] }))) {
             var merged = false
             for (prev in result) {
-                val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if (vOv / minH > 0.70f && (curr[0] - prev[2]) in -0.02f..0.025f) {
-                    prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
-                    prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
+                if ((min(prev[3], curr[3]) - max(prev[1], curr[1])) / minH > 0.70f && (curr[0] - prev[2]) in -0.02f..0.025f) {
+                    prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1]); prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
                 }
             }
@@ -212,12 +231,11 @@ object SubtitleDetector {
         val expanded = MutableList(smoothed.size) { idx ->
             smoothed[idx].map { base ->
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
-                val baseH = (t - b).coerceAtLeast(0.001f); val baseW = (r - l).coerceAtLeast(0.001f)
+                val bh = (t - b).coerceAtLeast(0.001f); val bw = (r - l).coerceAtLeast(0.001f)
                 for (j in max(0, idx - 1)..min(smoothed.size - 1, idx + 1)) {
                     for (o in smoothed[j]) {
-                        val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
-                        val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.72f && (min(r, o.right) - max(l, o.left)) / minW > 0.35f) {
+                        val mh = min(bh, (o.top - o.bottom).coerceAtLeast(0.001f)); val mw = min(bw, (o.right - o.left).coerceAtLeast(0.001f))
+                        if ((min(t, o.top) - max(b, o.bottom)) / mh > 0.72f && (min(r, o.right) - max(l, o.left)) / mw > 0.35f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
