@@ -165,7 +165,7 @@ class SubtitleRemovalEffect(
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 f = 10.0 / uTexSize;
+                vec2 f = 5.0 / uTexSize;
                 return clamp(smoothstep(box.x, box.x + f.x, uv.x) * (1.0 - smoothstep(box.z - f.x, box.z, uv.x)) *
                              smoothstep(box.y, box.y + f.y, uv.y) * (1.0 - smoothstep(box.w - f.y, box.w, uv.y)), 0.0, 1.0);
             }
@@ -197,7 +197,7 @@ class SubtitleRemovalEffect(
                           texture2D(uTexSampler, clamp(vec2(cx + dx, y2), 0.0, 1.0)).rgb) / 3.0;
                 float la = dot(a, vec3(0.299, 0.587, 0.114));
                 float lb = dot(b, vec3(0.299, 0.587, 0.114));
-                return mix(a, b, smoothstep(0.06, 0.22, lb - la));
+                return mix(a, b, smoothstep(0.06, 0.20, lb - la));
             }
 
             vec3 localCol6(float x1, float x2, float cy, float dy) {
@@ -209,15 +209,15 @@ class SubtitleRemovalEffect(
                           texture2D(uTexSampler, clamp(vec2(x2, cy + dy), 0.0, 1.0)).rgb) / 3.0;
                 float la = dot(a, vec3(0.299, 0.587, 0.114));
                 float lb = dot(b, vec3(0.299, 0.587, 0.114));
-                return mix(a, b, smoothstep(0.06, 0.22, lb - la));
+                return mix(a, b, smoothstep(0.06, 0.20, lb - la));
             }
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                vec3 topCol   = localRow6(uv.x, box.w + px.y * 5.0, box.w + px.y * 12.0, px.x * 11.0);
-                vec3 botCol   = localRow6(uv.x, box.y - px.y * 5.0, box.y - px.y * 12.0, px.x * 11.0);
-                vec3 leftCol  = localCol6(box.x - px.x * 5.0, box.x - px.x * 12.0, uv.y, px.y * 9.0);
-                vec3 rightCol = localCol6(box.z + px.x * 5.0, box.z + px.x * 12.0, uv.y, px.y * 9.0);
+                vec3 topCol   = localRow6(uv.x, box.w + px.y * 7.0, box.w + px.y * 16.0, px.x * 11.0);
+                vec3 botCol   = localRow6(uv.x, box.y - px.y * 7.0, box.y - px.y * 16.0, px.x * 11.0);
+                vec3 leftCol  = localCol6(box.x - px.x * 7.0, box.x - px.x * 16.0, uv.y, px.y * 9.0);
+                vec3 rightCol = localCol6(box.z + px.x * 7.0, box.z + px.x * 16.0, uv.y, px.y * 9.0);
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
