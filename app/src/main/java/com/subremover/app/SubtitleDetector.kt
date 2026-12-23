@@ -159,7 +159,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, topRatio: Float): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.028f; val padY = 0.012f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.026f; val padY = 0.007f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -167,7 +167,7 @@ object SubtitleDetector {
                 if (txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
-                if (boxH > 0.15f || boxH < 0.009f) continue
+                if (boxH > 0.14f || boxH < 0.009f) continue
                 val cx = (b.left + b.right) * 0.5f / w
                 val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
                 if (cx < 0.22f && cy > 0.88f) continue
@@ -188,7 +188,7 @@ object SubtitleDetector {
             for (prev in result) {
                 val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if (vOv / minH > 0.60f && (curr[0] - prev[2]) in -0.02f..0.03f) {
+                if (vOv / minH > 0.70f && (curr[0] - prev[2]) in -0.02f..0.025f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                     prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
@@ -213,11 +213,11 @@ object SubtitleDetector {
             smoothed[idx].map { base ->
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val baseH = (t - b).coerceAtLeast(0.001f); val baseW = (r - l).coerceAtLeast(0.001f)
-                for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
+                for (j in max(0, idx - 1)..min(smoothed.size - 1, idx + 1)) {
                     for (o in smoothed[j]) {
                         val minH = min(baseH, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(baseW, (o.right - o.left).coerceAtLeast(0.001f))
-                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.60f && (min(r, o.right) - max(l, o.left)) / minW > 0.30f) {
+                        if ((min(t, o.top) - max(b, o.bottom)) / minH > 0.72f && (min(r, o.right) - max(l, o.left)) / minW > 0.35f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
