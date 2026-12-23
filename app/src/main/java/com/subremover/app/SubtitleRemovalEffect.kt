@@ -165,63 +165,64 @@ class SubtitleRemovalEffect(
 
             float evalBoxMask(vec2 uv, vec4 box) {
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
-                vec2 f = 9.0 / uTexSize;
+                vec2 f = 10.0 / uTexSize;
                 return clamp(smoothstep(box.x, box.x + f.x, uv.x) * (1.0 - smoothstep(box.z - f.x, box.z, uv.x)) *
                              smoothstep(box.y, box.y + f.y, uv.y) * (1.0 - smoothstep(box.w - f.y, box.w, uv.y)), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 8.0 / uTexSize;
-                vec3 s = texture2D(uTexSampler, uv).rgb * 0.20;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*1.8, px.y*1.8), 0.0, 1.0)).rgb * 0.08;
-                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*1.8, px.y*1.8), 0.0, 1.0)).rgb * 0.08;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*1.8, -px.y*1.8), 0.0, 1.0)).rgb * 0.08;
-                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*1.8, -px.y*1.8), 0.0, 1.0)).rgb * 0.08;
+                vec2 px = 11.0 / uTexSize;
+                vec3 s = texture2D(uTexSampler, uv).rgb * 0.14;
+                s += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
+                s += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.09;
+                s += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
+                s += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.09;
+                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*0.7, px.y*0.7), 0.0, 1.0)).rgb * 0.08;
+                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*0.7, px.y*0.7), 0.0, 1.0)).rgb * 0.08;
+                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*0.7, -px.y*0.7), 0.0, 1.0)).rgb * 0.08;
+                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*0.7, -px.y*0.7), 0.0, 1.0)).rgb * 0.08;
+                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*1.6, 0.0), 0.0, 1.0)).rgb * 0.045;
+                s += texture2D(uTexSampler, clamp(uv - vec2(px.x*1.6, 0.0), 0.0, 1.0)).rgb * 0.045;
+                s += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y*1.6), 0.0, 1.0)).rgb * 0.045;
+                s += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y*1.6), 0.0, 1.0)).rgb * 0.045;
                 return s;
             }
 
-            vec3 safeSample(vec2 pClose, vec2 pFar) {
-                vec3 c1 = texture2D(uTexSampler, clamp(pClose, 0.0, 1.0)).rgb;
-                vec3 c2 = texture2D(uTexSampler, clamp(pFar, 0.0, 1.0)).rgb;
-                float l1 = dot(c1, vec3(0.299, 0.587, 0.114));
-                float l2 = dot(c2, vec3(0.299, 0.587, 0.114));
-                return mix(c1, c2, smoothstep(0.08, 0.25, l2 - l1));
+            vec3 localRow6(float cx, float y1, float y2, float dx) {
+                vec3 a = (texture2D(uTexSampler, clamp(vec2(cx - dx, y1), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(cx,      y1), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(cx + dx, y1), 0.0, 1.0)).rgb) / 3.0;
+                vec3 b = (texture2D(uTexSampler, clamp(vec2(cx - dx, y2), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(cx,      y2), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(cx + dx, y2), 0.0, 1.0)).rgb) / 3.0;
+                float la = dot(a, vec3(0.299, 0.587, 0.114));
+                float lb = dot(b, vec3(0.299, 0.587, 0.114));
+                return mix(a, b, smoothstep(0.06, 0.22, lb - la));
             }
 
-            vec3 interp4(vec3 a1, vec3 a2, vec3 a3, vec3 a4, float rx) {
-                if (rx < 0.36) return mix(a1, a2, smoothstep(0.08, 0.36, rx));
-                if (rx < 0.64) return mix(a2, a3, smoothstep(0.36, 0.64, rx));
-                return mix(a3, a4, smoothstep(0.64, 0.92, rx));
+            vec3 localCol6(float x1, float x2, float cy, float dy) {
+                vec3 a = (texture2D(uTexSampler, clamp(vec2(x1, cy - dy), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(x1, cy),      0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(x1, cy + dy), 0.0, 1.0)).rgb) / 3.0;
+                vec3 b = (texture2D(uTexSampler, clamp(vec2(x2, cy - dy), 0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(x2, cy),      0.0, 1.0)).rgb +
+                          texture2D(uTexSampler, clamp(vec2(x2, cy + dy), 0.0, 1.0)).rgb) / 3.0;
+                float la = dot(a, vec3(0.299, 0.587, 0.114));
+                float lb = dot(b, vec3(0.299, 0.587, 0.114));
+                return mix(a, b, smoothstep(0.06, 0.22, lb - la));
             }
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                float bw = max(box.z - box.x, 0.001); float bh = max(box.w - box.y, 0.001);
-                float rx = clamp((uv.x - box.x) / bw, 0.0, 1.0);
-
-                float tC = box.w + px.y * 6.0; float tF = box.w + px.y * 15.0;
-                float bC = box.y - px.y * 6.0; float bF = box.y - px.y * 15.0;
-                float lC = box.x - px.x * 6.0; float lF = box.x - px.x * 15.0;
-                float rC = box.z + px.x * 6.0; float rF = box.z + px.x * 15.0;
-
-                float x1 = box.x + bw*0.08; float x2 = box.x + bw*0.36; float x3 = box.x + bw*0.64; float x4 = box.x + bw*0.92;
-                vec3 topCol = interp4(safeSample(vec2(x1,tC), vec2(x1,tF)), safeSample(vec2(x2,tC), vec2(x2,tF)),
-                                      safeSample(vec2(x3,tC), vec2(x3,tF)), safeSample(vec2(x4,tC), vec2(x4,tF)), rx);
-                vec3 botCol = interp4(safeSample(vec2(x1,bC), vec2(x1,bF)), safeSample(vec2(x2,bC), vec2(x2,bF)),
-                                      safeSample(vec2(x3,bC), vec2(x3,bF)), safeSample(vec2(x4,bC), vec2(x4,bF)), rx);
-
-                float y1 = box.y + bh*0.30; float y2 = box.y + bh*0.70;
-                vec3 leftCol = (safeSample(vec2(lC,y1), vec2(lF,y1)) + safeSample(vec2(lC,y2), vec2(lF,y2))) * 0.5;
-                vec3 rightCol = (safeSample(vec2(rC,y1), vec2(rF,y1)) + safeSample(vec2(rC,y2), vec2(rF,y2))) * 0.5;
+                vec3 topCol   = localRow6(uv.x, box.w + px.y * 5.0, box.w + px.y * 12.0, px.x * 11.0);
+                vec3 botCol   = localRow6(uv.x, box.y - px.y * 5.0, box.y - px.y * 12.0, px.x * 11.0);
+                vec3 leftCol  = localCol6(box.x - px.x * 5.0, box.x - px.x * 12.0, uv.y, px.y * 9.0);
+                vec3 rightCol = localCol6(box.z + px.x * 5.0, box.z + px.x * 12.0, uv.y, px.y * 9.0);
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
-                float wL = 1.0 / (dxL*dxL + 36.0); float wR = 1.0 / (dxR*dxR + 36.0);
-                float wB = 1.0 / (dyB*dyB + 36.0); float wT = 1.0 / (dyT*dyT + 36.0);
+                float wL = 1.0 / (dxL*dxL + 30.0); float wR = 1.0 / (dxR*dxR + 30.0);
+                float wB = 1.0 / (dyB*dyB + 30.0); float wT = 1.0 / (dyT*dyT + 30.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
                 float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
                 return clamp(d + g, 0.0, 1.0);
