@@ -168,9 +168,9 @@ class SubtitleRemovalEffect(
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
                 vec2 p = (uv - center) * uTexSize;
-                vec2 inner = max(halfSize - vec2(12.0, 10.0), vec2(1.0));
+                vec2 inner = max(halfSize - vec2(10.0, 7.0), vec2(1.0));
                 float dist = length(max(abs(p) - inner, 0.0));
-                return clamp(1.0 - smoothstep(0.0, 11.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 9.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -217,10 +217,10 @@ class SubtitleRemovalEffect(
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                vec3 topCol   = localRow6(uv.x, box.w + px.y * 7.0, box.w + px.y * 16.0, px.x * 11.0);
-                vec3 botCol   = localRow6(uv.x, box.y - px.y * 7.0, box.y - px.y * 16.0, px.x * 11.0);
-                vec3 leftCol  = localCol6(box.x - px.x * 7.0, box.x - px.x * 16.0, uv.y, px.y * 9.0);
-                vec3 rightCol = localCol6(box.z + px.x * 7.0, box.z + px.x * 16.0, uv.y, px.y * 9.0);
+                vec3 topCol   = localRow6(uv.x, box.w + px.y * 5.0, box.w + px.y * 11.0, px.x * 10.0);
+                vec3 botCol   = localRow6(uv.x, box.y - px.y * 5.0, box.y - px.y * 11.0, px.x * 10.0);
+                vec3 leftCol  = localCol6(box.x - px.x * 5.0, box.x - px.x * 11.0, uv.y, px.y * 8.0);
+                vec3 rightCol = localCol6(box.z + px.x * 5.0, box.z + px.x * 11.0, uv.y, px.y * 8.0);
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
