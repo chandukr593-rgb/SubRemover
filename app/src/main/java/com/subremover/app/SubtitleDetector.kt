@@ -31,11 +31,12 @@ object SubtitleDetector {
     private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
+    // Strict LUT: isolates pure digital bright text (220+) and jet-black outlines (<=38)
     private val SUB_LUT = IntArray(256) { yv ->
         val m = when {
-            yv >= 212 -> 255
-            yv <= 45 -> 0
-            else -> 65 + ((yv - 46) * 105) / 165
+            yv >= 220 -> 255
+            yv <= 38 -> 0
+            else -> 70 + ((yv - 39) * 95) / 180
         }
         (0xFF shl 24) or (m shl 16) or (m shl 8) or m
     }
@@ -50,7 +51,7 @@ object SubtitleDetector {
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
         val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
-        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 75L else 95L
+        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 70L else 95L
         val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
         val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
         else scanFallbackRetriever(context, videoUri, language, topRatio, stepMs, onProgress).toMutableList()
@@ -84,7 +85,7 @@ object SubtitleDetector {
         val sem = Semaphore(workers)
         val rawFrames = Collections.synchronizedList(mutableListOf<Pair<Long, List<GlBox>>>())
         val deep = scanSpeed == ScanSpeed.DEEP
-        val stepUs = if (deep) 75_000L else 95_000L
+        val stepUs = if (deep) 70_000L else 95_000L
 
         try {
             codec.configure(format, null, null, 0); codec.start()
@@ -119,7 +120,7 @@ object SubtitleDetector {
                                     chg
                                 }
                                 if (needOcr) {
-                                    val bmp = cropYToBitmap(img, rot, topRatio)
+                                    val bmp = cropYToBitmap(img, rot, topRatio, deep)
                                     codec.releaseOutputBuffer(outIdx, false)
                                     sem.acquire()
                                     jobs.add(launch(Dispatchers.Default) {
@@ -176,11 +177,11 @@ object SubtitleDetector {
         return changed >= 2 || (sum / a.size) >= 8
     }
 
-    private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float): Bitmap {
+    private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float, deep: Boolean): Bitmap {
         val rw = img.width; val rh = img.height
         val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
         val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-        val step = if (uw >= 1000) 2 else 1
+        val step = if (deep) { if (uw > 1280) 2 else 1 } else { if (uw >= 1000) 2 else 1 }
         val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
         val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
         val px = IntArray(outW * outH)
@@ -218,7 +219,7 @@ object SubtitleDetector {
             var tMs = 0L
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
-                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960)
+                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
                 else r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 val boxes = if (full != null) {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
@@ -243,13 +244,13 @@ object SubtitleDetector {
             while (x < r) {
                 val p = bmp.getPixel(x, y) and 0xFF
                 if (p < minL) minL = p; if (p > maxL) maxL = p
-                if (p >= 210) pureBright++
-                if (p <= 48) pureDark++
+                if (p >= 220) pureBright++
+                if (p <= 40) pureDark++
                 x += sx
             }
             y += sy
         }
-        return (pureBright >= 3 && pureDark >= 2 && (maxL - minL) >= 140) || pureBright >= 6
+        return (pureBright >= 5 && pureDark >= 4 && (maxL - minL) >= 165) || pureBright >= 9
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
@@ -261,7 +262,7 @@ object SubtitleDetector {
                 if (txt.count { it.isLetterOrDigit() } < 1 || txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
-                if (boxH > 0.14f || boxH < 0.009f) continue
+                if (boxH > 0.14f || boxH < 0.020f) continue
                 val cx = (b.left + b.right) * 0.5f / w; val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
                 if (cy < 0.72f && (cx < 0.28f || cx > 0.72f)) continue
                 if (!hasSolidDigitalSubtitle(bmp, b)) continue
