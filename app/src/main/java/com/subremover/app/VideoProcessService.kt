@@ -62,6 +62,12 @@ class VideoProcessService : Service() {
             ACTION_UPDATE -> {
                 val verCode = intent.getIntExtra(EXTRA_VER_CODE, 0)
                 val url = intent.getStringExtra(EXTRA_URL) ?: return START_NOT_STICKY
+                if (AppUpdater.isApkReady(applicationContext, verCode)) {
+                    val err = AppUpdater.installSavedApk(applicationContext, verCode)
+                    AppUpdater.setState(UpdateDownloadState(false, 100, err))
+                    if (!_running.value) stopSelf()
+                    return START_NOT_STICKY
+                }
                 if (updateJob?.isActive == true) return START_NOT_STICKY
                 val savedPct = AppUpdater.getSavedProgress(applicationContext, verCode)
                 AppUpdater.setState(UpdateDownloadState(true, savedPct, null))
@@ -174,8 +180,7 @@ class VideoProcessService : Service() {
         }
         val item = HistoryItem(id, thumbPath, durStr, status, ok)
         val updated = (listOf(item) + _history.value).take(30)
-        _history.value = updated
-        saveHistoryList(applicationContext, updated)
+        _history.value = updated; saveHistoryList(applicationContext, updated)
     }
 
     private fun updateItem(id: String, transform: (QueueVideoItem) -> QueueVideoItem) { _queue.value = _queue.value.map { if (it.id == id) transform(it) else it } }
@@ -288,10 +293,7 @@ class VideoProcessService : Service() {
             val raw = ctx.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE).getString("history_json", null) ?: return
             runCatching {
                 val arr = JSONArray(raw); val list = mutableListOf<HistoryItem>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    list.add(HistoryItem(o.getString("id"), o.optString("thumb", ""), o.getString("dur"), o.getString("status"), o.getBoolean("ok")))
-                }
+                for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); list.add(HistoryItem(o.getString("id"), o.optString("thumb", ""), o.getString("dur"), o.getString("status"), o.getBoolean("ok"))) }
                 _history.value = list
             }
         }
@@ -305,7 +307,7 @@ class VideoProcessService : Service() {
         private fun dirSize(f: File): Long { if (!f.exists()) return 0L; if (!f.isDirectory) return f.length(); var t = 0L; f.listFiles()?.forEach { t += dirSize(it) }; return t }
 
         fun getCacheSizeText(ctx: Context): String {
-            val total = dirSize(ctx.cacheDir) + dirSize(File(ctx.filesDir, "thumbs"))
+            val total = dirSize(ctx.cacheDir) + dirSize(ctx.codeCacheDir) + dirSize(File(ctx.filesDir, "thumbs"))
             val mb10 = (total * 10L) / (1024L * 1024L)
             return if (mb10 > 0L) "${mb10 / 10}.${mb10 % 10} MB" else "0 MB"
         }
@@ -316,6 +318,7 @@ class VideoProcessService : Service() {
             ctx.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE).edit().remove("history_json").apply()
             var bytes = 0L
             File(ctx.filesDir, "thumbs").let { if (it.exists()) { bytes += dirSize(it); it.deleteRecursively() } }
+            ctx.codeCacheDir.listFiles()?.forEach { f -> bytes += dirSize(f); f.deleteRecursively() }
             ctx.cacheDir.listFiles()?.forEach { f ->
                 val keepVideo = _running.value && f.name.startsWith("subremoved_")
                 val keepUpd = AppUpdater.downloadState.value.isDownloading && f.name.endsWith(".apk.part")
