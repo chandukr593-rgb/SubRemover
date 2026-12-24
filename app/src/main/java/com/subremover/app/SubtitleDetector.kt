@@ -28,15 +28,15 @@ enum class ScanSpeed { DEEP, FAST }
 object SubtitleDetector {
 
     private const val PRE_ROLL_MS = 180L
-    private const val POST_ROLL_MS = 200L
+    private const val POST_ROLL_MS = 220L
     private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
     private val SUB_LUT = IntArray(256) { yv ->
         val m = when {
-            yv >= 220 -> 255
-            yv <= 38 -> 0
-            else -> 70 + ((yv - 39) * 95) / 180
+            yv >= 198 -> 255
+            yv <= 48 -> 0
+            else -> 70 + ((yv - 49) * 95) / 148
         }
         (0xFF shl 24) or (m shl 16) or (m shl 8) or m
     }
@@ -133,7 +133,7 @@ object SubtitleDetector {
                                             var boxes = extractBoxes(text, bmp, topRatio)
                                             for (gb in boxes) {
                                                 val topY = 1f - gb.top; val botY = 1f - gb.bottom
-                                                if ((topY + botY) * 0.5f >= 0.72f) {
+                                                if ((topY + botY) * 0.5f >= 0.78f) {
                                                     bandTopNorm.compareAndSet(-1, (topY * 1000).toInt())
                                                     bandBotNorm.compareAndSet(-1, (botY * 1000).toInt())
                                                 }
@@ -170,16 +170,16 @@ object SubtitleDetector {
 
     private fun findWhiteClusterInBand(bmp: Bitmap, bandTop: Float, bandBot: Float, topRatio: Float): GlBox? {
         val w = bmp.width; val h = bmp.height; val hRatio = 1f - topRatio
-        val y1 = (((bandTop - 0.020f - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
-        val y2 = (((bandBot + 0.020f - topRatio) / hRatio) * h).toInt().coerceIn(y1 + 1, h)
+        val y1 = (((bandTop - 0.025f - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
+        val y2 = (((bandBot + 0.025f - topRatio) / hRatio) * h).toInt().coerceIn(y1 + 1, h)
         val xStart = (w * 0.14f).toInt(); val xEnd = (w * 0.86f).toInt()
         var minX = w; var maxX = -1; var minY = h; var maxY = -1; var hitCols = 0
         for (x in xStart until xEnd step 2) {
             var hasW = false; var hasB = false; var colMinY = h; var colMaxY = -1
             for (y in y1 until y2 step 2) {
                 val p = bmp.getPixel(x, y) and 0xFF
-                if (p >= 235) { hasW = true; if (y < colMinY) colMinY = y; if (y > colMaxY) colMaxY = y }
-                else if (p <= 20) hasB = true
+                if (p >= 225) { hasW = true; if (y < colMinY) colMinY = y; if (y > colMaxY) colMaxY = y }
+                else if (p <= 25) hasB = true
             }
             if (hasW && hasB) {
                 hitCols++
@@ -190,8 +190,8 @@ object SubtitleDetector {
         if (hitCols < 5 || maxX <= minX || maxY <= minY) return null
         val l = (minX.toFloat() / w - 0.068f).coerceIn(0f, 1f)
         val r = (maxX.toFloat() / w + 0.068f).coerceIn(0f, 1f)
-        val t = (topRatio + (minY.toFloat() / h) * hRatio - 0.021f).coerceIn(0f, 1f)
-        val bt = (topRatio + (maxY.toFloat() / h) * hRatio + 0.021f).coerceIn(0f, 1f)
+        val t = (topRatio + (minY.toFloat() / h) * hRatio - 0.028f).coerceIn(0f, 1f)
+        val bt = (topRatio + (maxY.toFloat() / h) * hRatio + 0.028f).coerceIn(0f, 1f)
         return GlBox(l, (1f - bt).coerceIn(0f, 1f), r, (1f - t).coerceIn(0f, 1f))
     }
 
@@ -286,24 +286,24 @@ object SubtitleDetector {
             while (x < r) {
                 val p = bmp.getPixel(x, y) and 0xFF
                 if (p < minL) minL = p; if (p > maxL) maxL = p
-                if (p >= 220) pureBright++; if (p <= 40) pureDark++
+                if (p >= 200) pureBright++; if (p <= 50) pureDark++
                 x += sx
             }
             y += sy
         }
-        return (pureBright >= 5 && pureDark >= 4 && (maxL - minL) >= 165) || pureBright >= 9
+        return (pureBright >= 3 && pureDark >= 2 && (maxL - minL) >= 135) || pureBright >= 6
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.068f; val padY = 0.021f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.068f; val padY = 0.028f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
                 if (txt.count { it.isLetterOrDigit() } < 1 || txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
-                if (boxH > 0.14f || boxH < 0.020f) continue
+                if (boxH > 0.14f || boxH < 0.013f) continue
                 val cx = (b.left + b.right) * 0.5f / w; val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
                 if (cy < 0.72f && (cx < 0.28f || cx > 0.72f)) continue
                 if (!hasSolidDigitalSubtitle(bmp, b)) continue
