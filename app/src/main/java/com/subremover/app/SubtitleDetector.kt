@@ -225,7 +225,7 @@ object SubtitleDetector {
     private fun hasSubtitleContrast(bmp: Bitmap, b: Rect): Boolean {
         val l = b.left.coerceIn(0, bmp.width - 1); val r = b.right.coerceIn(l + 1, bmp.width)
         val t = b.top.coerceIn(0, bmp.height - 1); val bt = b.bottom.coerceIn(t + 1, bmp.height)
-        val sx = max(1, (r - l) / 8); val sy = max(1, (bt - t) / 5)
+        val sx = max(1, (r - l) / 12); val sy = max(1, (bt - t) / 7)
         var minL = 255; var maxL = 0
         var y = t
         while (y < bt) {
@@ -237,7 +237,8 @@ object SubtitleDetector {
             }
             y += sy
         }
-        return (maxL - minL) >= 85
+        val diff = maxL - minL
+        return (maxL >= 215 && diff >= 115) || diff >= 150
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
