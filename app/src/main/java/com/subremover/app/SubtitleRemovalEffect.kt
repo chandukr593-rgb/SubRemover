@@ -34,56 +34,41 @@ class SubtitleRemovalEffect(
     ) : BaseGlShaderProgram(useHdr, 1) {
 
         private val glProgram: GlProgram
-        private var inputWidth = 1
-        private var inputHeight = 1
-        private var hintIdx = 0
-        private var watermarkTexId = 0
+        private var inputWidth = 1; private var inputHeight = 1
+        private var hintIdx = 0; private var watermarkTexId = 0
 
         init {
             try {
                 glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 if (channelName.isNotEmpty()) watermarkTexId = createWatermarkTexture(channelName)
-            } catch (e: GlUtil.GlException) {
-                throw VideoFrameProcessingException(e)
-            }
+            } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
         }
 
         private fun createWatermarkTexture(text: String): Int {
             val bmp = Bitmap.createBitmap(2048, 256, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            val flags = Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG
-            val fillPaint = Paint(flags).apply {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG or Paint.LINEAR_TEXT_FLAG).apply {
                 color = Color.argb(242, 255, 255, 255)
                 typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
-                textAlign = Paint.Align.CENTER
-                textSize = 180f
+                textAlign = Paint.Align.CENTER; textSize = 180f
                 setShadowLayer(10f, 0f, 4f, Color.argb(180, 0, 0, 0))
             }
             while (fillPaint.measureText(text) > 1820f && fillPaint.textSize > 48f) fillPaint.textSize -= 6f
             val strokePaint = Paint(fillPaint).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = (fillPaint.textSize * 0.14f).coerceIn(10f, 24f)
-                strokeJoin = Paint.Join.ROUND
-                strokeCap = Paint.Cap.ROUND
-                color = Color.argb(235, 0, 0, 0)
-                clearShadowLayer()
+                style = Paint.Style.STROKE; strokeWidth = (fillPaint.textSize * 0.14f).coerceIn(10f, 24f)
+                strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
+                color = Color.argb(235, 0, 0, 0); clearShadowLayer()
             }
-            val fm = fillPaint.fontMetrics
-            val cy = 128f - (fm.ascent + fm.descent) * 0.5f
-            canvas.drawText(text, 1024f, cy, strokePaint)
-            canvas.drawText(text, 1024f, cy, fillPaint)
-
+            val fm = fillPaint.fontMetrics; val cy = 128f - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText(text, 1024f, cy, strokePaint); canvas.drawText(text, 1024f, cy, fillPaint)
             val texIds = IntArray(1)
-            GLES20.glGenTextures(1, texIds, 0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+            GLES20.glGenTextures(1, texIds, 0); GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
-            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0); GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
             GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-            bmp.recycle()
-            return texIds[0]
+            bmp.recycle(); return texIds[0]
         }
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
@@ -110,23 +95,17 @@ class SubtitleRemovalEffect(
                 glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
                 glProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            } catch (e: GlUtil.GlException) {
-                throw VideoFrameProcessingException(e)
-            }
+            } catch (e: GlUtil.GlException) { throw VideoFrameProcessingException(e) }
         }
 
         private fun findBoxesForTime(timeMs: Long): List<GlBox> {
             if (timeline.isEmpty()) return emptyList()
             if (hintIdx >= timeline.size || timeMs < timeline[hintIdx].startMs) hintIdx = 0
             while (hintIdx < timeline.size && timeline[hintIdx].endMs < timeMs) hintIdx++
-            val combined = ArrayList<GlBox>(12)
-            var idx = hintIdx
+            val combined = ArrayList<GlBox>(12); var idx = hintIdx
             while (idx < timeline.size) {
-                val entry = timeline[idx]
-                if (entry.startMs > timeMs) break
-                if (timeMs in entry.startMs..entry.endMs) {
-                    for (b in entry.boxes) if (combined.size < 12 && !combined.contains(b)) combined.add(b)
-                }
+                val e = timeline[idx]; if (e.startMs > timeMs) break
+                if (timeMs in e.startMs..e.endMs) for (b in e.boxes) if (combined.size < 12 && !combined.contains(b)) combined.add(b)
                 idx++
             }
             return combined
@@ -142,22 +121,16 @@ class SubtitleRemovalEffect(
     companion object {
         private const val VERTEX_SHADER = """
             #version 100
-            attribute vec4 aFramePosition;
-            varying vec2 vTexSamplingCoord;
+            attribute vec4 aFramePosition; varying vec2 vTexSamplingCoord;
             void main() { gl_Position = aFramePosition; vTexSamplingCoord = vec2(aFramePosition.x * 0.5 + 0.5, aFramePosition.y * 0.5 + 0.5); }
         """
 
         private const val FRAGMENT_SHADER = """
             #version 100
             precision highp float;
-            uniform sampler2D uTexSampler;
-            uniform sampler2D uWmSampler;
-            uniform int uHasWm;
-            uniform float uTimeSec;
-            uniform float uTotalSec;
-            uniform vec2 uTexSize;
-            uniform int uSeamless;
-            uniform int uBoxCount;
+            uniform sampler2D uTexSampler; uniform sampler2D uWmSampler;
+            uniform int uHasWm; uniform float uTimeSec; uniform float uTotalSec;
+            uniform vec2 uTexSize; uniform int uSeamless; uniform int uBoxCount;
             uniform vec4 uBox0; uniform vec4 uBox1; uniform vec4 uBox2; uniform vec4 uBox3;
             uniform vec4 uBox4; uniform vec4 uBox5; uniform vec4 uBox6; uniform vec4 uBox7;
             uniform vec4 uBox8; uniform vec4 uBox9; uniform vec4 uBox10; uniform vec4 uBox11;
@@ -167,9 +140,8 @@ class SubtitleRemovalEffect(
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                vec2 p = (uv - center) * uTexSize;
                 vec2 inner = max(halfSize - vec2(10.0, 7.0), vec2(1.0));
-                float dist = length(max(abs(p) - inner, 0.0));
+                float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0));
                 return clamp(1.0 - smoothstep(0.0, 9.0, dist), 0.0, 1.0);
             }
 
@@ -192,49 +164,37 @@ class SubtitleRemovalEffect(
             }
 
             vec3 localRow6(float cx, float y1, float y2, float dx) {
-                vec3 a = (texture2D(uTexSampler, clamp(vec2(cx - dx, y1), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(cx,      y1), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(cx + dx, y1), 0.0, 1.0)).rgb) / 3.0;
-                vec3 b = (texture2D(uTexSampler, clamp(vec2(cx - dx, y2), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(cx,      y2), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(cx + dx, y2), 0.0, 1.0)).rgb) / 3.0;
-                float la = dot(a, vec3(0.299, 0.587, 0.114));
-                float lb = dot(b, vec3(0.299, 0.587, 0.114));
-                return mix(a, b, smoothstep(0.06, 0.20, lb - la));
+                vec3 a = (texture2D(uTexSampler, clamp(vec2(cx-dx,y1),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(cx,y1),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(cx+dx,y1),0.0,1.0)).rgb) / 3.0;
+                vec3 b = (texture2D(uTexSampler, clamp(vec2(cx-dx,y2),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(cx,y2),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(cx+dx,y2),0.0,1.0)).rgb) / 3.0;
+                return mix(a, b, smoothstep(0.06, 0.20, dot(b, vec3(0.299,0.587,0.114)) - dot(a, vec3(0.299,0.587,0.114))));
             }
 
             vec3 localCol6(float x1, float x2, float cy, float dy) {
-                vec3 a = (texture2D(uTexSampler, clamp(vec2(x1, cy - dy), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(x1, cy),      0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(x1, cy + dy), 0.0, 1.0)).rgb) / 3.0;
-                vec3 b = (texture2D(uTexSampler, clamp(vec2(x2, cy - dy), 0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(x2, cy),      0.0, 1.0)).rgb +
-                          texture2D(uTexSampler, clamp(vec2(x2, cy + dy), 0.0, 1.0)).rgb) / 3.0;
-                float la = dot(a, vec3(0.299, 0.587, 0.114));
-                float lb = dot(b, vec3(0.299, 0.587, 0.114));
-                return mix(a, b, smoothstep(0.06, 0.20, lb - la));
+                vec3 a = (texture2D(uTexSampler, clamp(vec2(x1,cy-dy),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(x1,cy),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(x1,cy+dy),0.0,1.0)).rgb) / 3.0;
+                vec3 b = (texture2D(uTexSampler, clamp(vec2(x2,cy-dy),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(x2,cy),0.0,1.0)).rgb + texture2D(uTexSampler, clamp(vec2(x2,cy+dy),0.0,1.0)).rgb) / 3.0;
+                return mix(a, b, smoothstep(0.06, 0.20, dot(b, vec3(0.299,0.587,0.114)) - dot(a, vec3(0.299,0.587,0.114))));
             }
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                vec3 topCol   = localRow6(uv.x, box.w + px.y * 5.0, box.w + px.y * 11.0, px.x * 10.0);
-                vec3 botCol   = localRow6(uv.x, box.y - px.y * 5.0, box.y - px.y * 11.0, px.x * 10.0);
-                vec3 leftCol  = localCol6(box.x - px.x * 5.0, box.x - px.x * 11.0, uv.y, px.y * 8.0);
-                vec3 rightCol = localCol6(box.z + px.x * 5.0, box.z + px.x * 11.0, uv.y, px.y * 8.0);
-
+                vec3 topCol = localRow6(uv.x, box.w + px.y*5.0, box.w + px.y*11.0, px.x*10.0);
+                vec3 botCol = localRow6(uv.x, box.y - px.y*5.0, box.y - px.y*11.0, px.x*10.0);
+                vec3 leftCol = localCol6(box.x - px.x*5.0, box.x - px.x*11.0, uv.y, px.y*8.0);
+                vec3 rightCol = localCol6(box.z + px.x*5.0, box.z + px.x*11.0, uv.y, px.y*8.0);
+                float lTop = dot(topCol, vec3(0.299,0.587,0.114));
+                float lBot = dot(botCol, vec3(0.299,0.587,0.114));
+                float lSide = dot((leftCol + rightCol) * 0.5, vec3(0.299,0.587,0.114));
+                botCol = mix(botCol, mix(topCol, (leftCol + rightCol)*0.5, 0.4), smoothstep(0.10, 0.28, min(lTop, lSide) - lBot));
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
-                float wL = 1.0 / (dxL*dxL + 30.0); float wR = 1.0 / (dxR*dxR + 30.0);
-                float wB = 1.0 / (dyB*dyB + 30.0); float wT = 1.0 / (dyT*dyT + 30.0);
+                float wL = 1.0/(dxL*dxL+30.0); float wR = 1.0/(dxR*dxR+30.0); float wB = 1.0/(dyB*dyB+30.0); float wT = 1.0/(dyT*dyT+30.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
                 float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
                 return clamp(d + g, 0.0, 1.0);
             }
 
             void main() {
-                vec2 uv = vTexSamplingCoord;
-                vec4 orig = texture2D(uTexSampler, uv);
-                vec3 outCol = orig.rgb;
+                vec2 uv = vTexSamplingCoord; vec4 orig = texture2D(uTexSampler, uv); vec3 outCol = orig.rgb;
                 vec4 box = vec4(0.0); float best = 0.0; float m;
                 if (uBoxCount > 0)  { m = evalBoxMask(uv, uBox0);  if (m > best) { best = m; box = uBox0;  } }
                 if (uBoxCount > 1)  { m = evalBoxMask(uv, uBox1);  if (m > best) { best = m; box = uBox1;  } }
@@ -252,10 +212,8 @@ class SubtitleRemovalEffect(
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
                 if (uHasWm == 1 && uTimeSec >= startSec) {
                     float p = clamp((uTimeSec - startSec) / max(uTotalSec - startSec, 0.5), 0.0, 1.0);
-                    float wmW = 0.34;
-                    float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
-                    float wmL = mix(0.03, 0.97 - wmW, p);
-                    float wmB = mix(0.95 - wmH, 0.05, p);
+                    float wmW = 0.34; float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
+                    float wmL = mix(0.03, 0.97 - wmW, p); float wmB = mix(0.95 - wmH, 0.05, p);
                     if (uv.x >= wmL && uv.x <= wmL + wmW && uv.y >= wmB && uv.y <= wmB + wmH) {
                         vec4 wm = texture2D(uWmSampler, vec2((uv.x - wmL) / wmW, 1.0 - (uv.y - wmB) / wmH));
                         outCol = outCol * (1.0 - wm.a) + wm.rgb;
