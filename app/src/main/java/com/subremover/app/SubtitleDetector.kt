@@ -170,23 +170,29 @@ object SubtitleDetector {
 
     private fun findWhiteClusterInBand(bmp: Bitmap, bandTop: Float, bandBot: Float, topRatio: Float): GlBox? {
         val w = bmp.width; val h = bmp.height; val hRatio = 1f - topRatio
-        val y1 = (((bandTop - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
-        val y2 = (((bandBot - topRatio) / hRatio) * h).toInt().coerceIn(y1 + 1, h)
+        val y1 = (((bandTop - 0.020f - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
+        val y2 = (((bandBot + 0.020f - topRatio) / hRatio) * h).toInt().coerceIn(y1 + 1, h)
         val xStart = (w * 0.14f).toInt(); val xEnd = (w * 0.86f).toInt()
-        var minX = w; var maxX = -1; var hitCols = 0
+        var minX = w; var maxX = -1; var minY = h; var maxY = -1; var hitCols = 0
         for (x in xStart until xEnd step 2) {
-            var hasW = false; var hasB = false
+            var hasW = false; var hasB = false; var colMinY = h; var colMaxY = -1
             for (y in y1 until y2 step 2) {
                 val p = bmp.getPixel(x, y) and 0xFF
-                if (p >= 235) hasW = true else if (p <= 20) hasB = true
-                if (hasW && hasB) break
+                if (p >= 235) { hasW = true; if (y < colMinY) colMinY = y; if (y > colMaxY) colMaxY = y }
+                else if (p <= 20) hasB = true
             }
-            if (hasW && hasB) { hitCols++; if (x < minX) minX = x; if (x > maxX) maxX = x }
+            if (hasW && hasB) {
+                hitCols++
+                if (x < minX) minX = x; if (x > maxX) maxX = x
+                if (colMinY < minY) minY = colMinY; if (colMaxY > maxY) maxY = colMaxY
+            }
         }
-        if (hitCols < 5 || maxX <= minX) return null
-        val l = (minX.toFloat() / w - 0.055f).coerceIn(0f, 1f)
-        val r = (maxX.toFloat() / w + 0.055f).coerceIn(0f, 1f)
-        return GlBox(l, (1f - bandBot).coerceIn(0f, 1f), r, (1f - bandTop).coerceIn(0f, 1f))
+        if (hitCols < 5 || maxX <= minX || maxY <= minY) return null
+        val l = (minX.toFloat() / w - 0.068f).coerceIn(0f, 1f)
+        val r = (maxX.toFloat() / w + 0.068f).coerceIn(0f, 1f)
+        val t = (topRatio + (minY.toFloat() / h) * hRatio - 0.021f).coerceIn(0f, 1f)
+        val bt = (topRatio + (maxY.toFloat() / h) * hRatio + 0.021f).coerceIn(0f, 1f)
+        return GlBox(l, (1f - bt).coerceIn(0f, 1f), r, (1f - t).coerceIn(0f, 1f))
     }
 
     private fun computeBottomYSig(img: Image, rot: Int, topRatio: Float): IntArray {
@@ -290,7 +296,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.068f; val padY = 0.018f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.068f; val padY = 0.021f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
