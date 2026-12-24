@@ -2,6 +2,7 @@ package com.subremover.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.*
 import android.net.Uri
 import android.os.Build
@@ -39,7 +40,7 @@ object SubtitleDetector {
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea,
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
-        val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
+        val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.58f else 0.0f
         val stepMs = if (scanSpeed == ScanSpeed.DEEP) 70L else 90L
         val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
         val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
@@ -116,12 +117,10 @@ object SubtitleDetector {
                                         val rec = recPool.receive()
                                         try {
                                             val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                            val boxes = extractBoxes(text, bmp.width, bmp.height, topRatio)
+                                            val boxes = extractBoxes(text, bmp, topRatio)
                                             if (!deep) lastBoxes = boxes
                                             rawFrames.add((ptsUs / 1000L) to boxes)
-                                        } finally {
-                                            bmp.recycle(); recPool.send(rec); sem.release()
-                                        }
+                                        } finally { bmp.recycle(); recPool.send(rec); sem.release() }
                                     })
                                     lastOcrUs = ptsUs
                                 } else {
@@ -180,8 +179,7 @@ object SubtitleDetector {
             for (oy in 0 until outH) {
                 val start = (y0 + oy * step) * rs
                 if (start + rw <= lim) {
-                    buf.position(start); buf.get(rowBuf, 0, rw)
-                    val off = oy * outW
+                    buf.position(start); buf.get(rowBuf, 0, rw); val off = oy * outW
                     for (ox in 0 until outW) { val yv = rowBuf[ox * step].toInt() and 0xFF; px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv }
                 }
             }
@@ -191,8 +189,7 @@ object SubtitleDetector {
                 for (ox in 0 until outW) {
                     val ux = ox * step; val rx: Int; val ry: Int
                     when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; else -> { rx = rw - 1 - uy; ry = ux } }
-                    val pos = ry * rs + rx * ps
-                    val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
+                    val pos = ry * rs + rx * ps; val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
                     px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
                 }
             }
@@ -217,7 +214,7 @@ object SubtitleDetector {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
                     val crop = if (y0 > 0) Bitmap.createBitmap(full, 0, y0, full.width, max(1, full.height - y0)).also { full.recycle() } else full
                     val text = rec.process(InputImage.fromBitmap(crop, 0)).awaitResult()
-                    extractBoxes(text, crop.width, crop.height, topRatio).also { crop.recycle() }
+                    extractBoxes(text, crop, topRatio).also { crop.recycle() }
                 } else emptyList()
                 rawFrames.add(tMs to boxes); onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100)); tMs += stepMs
             }
@@ -225,16 +222,37 @@ object SubtitleDetector {
         return rawFrames
     }
 
-    private fun extractBoxes(text: Text, w: Int, h: Int, topRatio: Float): List<GlBox> {
-        if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.055f; val padY = 0.024f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+    private fun hasSubtitleContrast(bmp: Bitmap, b: Rect): Boolean {
+        val l = b.left.coerceIn(0, bmp.width - 1); val r = b.right.coerceIn(l + 1, bmp.width)
+        val t = b.top.coerceIn(0, bmp.height - 1); val bt = b.bottom.coerceIn(t + 1, bmp.height)
+        val sx = max(1, (r - l) / 8); val sy = max(1, (bt - t) / 5)
+        var minL = 255; var maxL = 0
+        var y = t
+        while (y < bt) {
+            var x = l
+            while (x < r) {
+                val p = bmp.getPixel(x, y) and 0xFF
+                if (p < minL) minL = p; if (p > maxL) maxL = p
+                x += sx
+            }
+            y += sy
+        }
+        return (maxL - minL) >= 85
+    }
+
+    private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
+        val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
+        val padX = 0.050f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
                 if (txt.count { it.isLetterOrDigit() } < 1 || txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
-                if (boxH > 0.14f || boxH < 0.008f) continue
+                if (boxH > 0.14f || boxH < 0.009f) continue
+                val cx = (b.left + b.right) * 0.5f / w; val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
+                if (cy < 0.72f && (cx < 0.28f || cx > 0.72f)) continue
+                if (!hasSubtitleContrast(bmp, b)) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                 val bt = (topRatio + (b.bottom.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
