@@ -11,6 +11,9 @@ import com.google.mlkit.vision.text.*
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Semaphore
+import java.util.Collections
 import kotlin.coroutines.*
 import kotlin.math.*
 
@@ -27,29 +30,28 @@ object SubtitleDetector {
     private const val MAX_GAP_BRIDGE = 3
     private const val MAX_BOXES = 12
 
+    private fun makeRecognizer(lang: SubtitleLanguage): TextRecognizer = when (lang) {
+        SubtitleLanguage.ENGLISH -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
+    }
+
     suspend fun detectSubtitles(
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea,
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
-        val recognizer = when (language) {
-            SubtitleLanguage.ENGLISH -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
-        }
-        try {
-            val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
-            val stepMs = if (scanSpeed == ScanSpeed.DEEP) 50L else 80L
-            val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, recognizer, topRatio, scanSpeed, onProgress) }.getOrNull()
-            val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
-            else scanFallbackRetriever(context, videoUri, recognizer, topRatio, stepMs, onProgress).toMutableList()
-            if (rawFrames.isEmpty()) return@withContext emptyList()
-            rawFrames.sortBy { it.first }
-            val baseMs = rawFrames.first().first
-            buildSmoothedTimeline(rawFrames.map { max(0L, it.first - baseMs) to it.second }, stepMs)
-        } finally { recognizer.close() }
+        val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
+        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 70L else 90L
+        val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
+        val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
+        else scanFallbackRetriever(context, videoUri, language, topRatio, stepMs, onProgress).toMutableList()
+        if (rawFrames.isEmpty()) return@withContext emptyList()
+        rawFrames.sortBy { it.first }
+        val baseMs = rawFrames.first().first
+        buildSmoothedTimeline(rawFrames.map { max(0L, it.first - baseMs) to it.second }, stepMs)
     }
 
     private suspend fun scanWithMediaCodec(
-        context: Context, uri: Uri, recognizer: TextRecognizer, topRatio: Float, scanSpeed: ScanSpeed, onProgress: (Int) -> Unit
+        context: Context, uri: Uri, lang: SubtitleLanguage, topRatio: Float, scanSpeed: ScanSpeed, onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
         val extractor = MediaExtractor()
         extractor.setDataSource(context, uri, null)
@@ -63,56 +65,81 @@ object SubtitleDetector {
         val mime = format.getString(MediaFormat.KEY_MIME)!!
         val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else readDurationUs(context, uri)
         val rot = readRotation(context, uri, format)
+        runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 0) }
         val codec = MediaCodec.createDecoderByType(mime)
-        val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
+
+        val workers = 3
+        val recognizers = List(workers) { makeRecognizer(lang) }
+        val recPool = Channel<TextRecognizer>(workers).apply { recognizers.forEach { trySend(it) } }
+        val sem = Semaphore(workers)
+        val rawFrames = Collections.synchronizedList(mutableListOf<Pair<Long, List<GlBox>>>())
         val deep = scanSpeed == ScanSpeed.DEEP
-        val stepUs = if (deep) 50_000L else 80_000L
+        val stepUs = if (deep) 70_000L else 90_000L
+
         try {
             codec.configure(format, null, null, 0); codec.start()
             val info = MediaCodec.BufferInfo()
             var inDone = false; var outDone = false
             var lastSampleUs = -1L; var lastOcrUs = -1L
             var prevSig: IntArray? = null; var lastBoxes: List<GlBox> = emptyList()
-            while (!outDone) {
-                coroutineContext.ensureActive()
-                if (!inDone) {
-                    val inIdx = codec.dequeueInputBuffer(1_000L)
-                    if (inIdx >= 0) {
-                        val size = extractor.readSampleData(codec.getInputBuffer(inIdx)!!, 0)
-                        if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
-                        else { codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0); extractor.advance() }
-                    }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 1_000L)
-                if (outIdx >= 0) {
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
-                    val ptsUs = info.presentationTimeUs
-                    if (info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= stepUs)) {
-                        val img = codec.getOutputImage(outIdx)
-                        if (img != null) {
-                            val boxes = if (deep) {
-                                val bmp = cropYToBitmap(img, rot, topRatio, true)
-                                val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                extractBoxes(text, bmp.width, bmp.height, topRatio).also { bmp.recycle() }
-                            } else {
-                                val sig = computeBottomYSig(img, rot, topRatio)
-                                val needOcr = prevSig == null || (ptsUs - lastOcrUs) >= 240_000L || sigChanged(sig, prevSig!!)
-                                if (needOcr) {
-                                    val bmp = cropYToBitmap(img, rot, topRatio, false)
-                                    val text = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                    lastOcrUs = ptsUs; prevSig = sig
-                                    extractBoxes(text, bmp.width, bmp.height, topRatio).also { lastBoxes = it; bmp.recycle() }
-                                } else lastBoxes
-                            }
-                            rawFrames.add((ptsUs / 1000L) to boxes)
-                            lastSampleUs = ptsUs
-                            if (durUs > 0L) onProgress(((ptsUs * 100L) / durUs).toInt().coerceIn(0, 100))
+
+            coroutineScope {
+                val jobs = mutableListOf<Job>()
+                while (!outDone) {
+                    ensureActive()
+                    if (!inDone) {
+                        val inIdx = codec.dequeueInputBuffer(1_000L)
+                        if (inIdx >= 0) {
+                            val size = extractor.readSampleData(codec.getInputBuffer(inIdx)!!, 0)
+                            if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
+                            else { codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0); extractor.advance() }
                         }
                     }
-                    codec.releaseOutputBuffer(outIdx, false)
+                    val outIdx = codec.dequeueOutputBuffer(info, 1_000L)
+                    if (outIdx >= 0) {
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
+                        val ptsUs = info.presentationTimeUs
+                        if (info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= stepUs)) {
+                            val img = codec.getOutputImage(outIdx)
+                            if (img != null) {
+                                val needOcr = if (deep) true else {
+                                    val sig = computeBottomYSig(img, rot, topRatio)
+                                    val chg = prevSig == null || (ptsUs - lastOcrUs) >= 240_000L || sigChanged(sig, prevSig!!)
+                                    if (chg) prevSig = sig
+                                    chg
+                                }
+                                if (needOcr) {
+                                    val bmp = cropYToBitmap(img, rot, topRatio)
+                                    codec.releaseOutputBuffer(outIdx, false)
+                                    sem.acquire()
+                                    jobs.add(launch(Dispatchers.Default) {
+                                        val rec = recPool.receive()
+                                        try {
+                                            val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                                            val boxes = extractBoxes(text, bmp.width, bmp.height, topRatio)
+                                            if (!deep) lastBoxes = boxes
+                                            rawFrames.add((ptsUs / 1000L) to boxes)
+                                        } finally {
+                                            bmp.recycle(); recPool.send(rec); sem.release()
+                                        }
+                                    })
+                                    lastOcrUs = ptsUs
+                                } else {
+                                    codec.releaseOutputBuffer(outIdx, false)
+                                    rawFrames.add((ptsUs / 1000L) to lastBoxes)
+                                }
+                                lastSampleUs = ptsUs
+                                if (durUs > 0L) onProgress(((ptsUs * 100L) / durUs).toInt().coerceIn(0, 100))
+                            } else codec.releaseOutputBuffer(outIdx, false)
+                        } else codec.releaseOutputBuffer(outIdx, false)
+                    }
                 }
+                jobs.joinAll()
             }
-        } finally { runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release() }
+        } finally {
+            runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release()
+            recognizers.forEach { runCatching { it.close() } }
+        }
         return rawFrames
     }
 
@@ -141,31 +168,42 @@ object SubtitleDetector {
         return changed >= 2 || (sum / a.size) >= 8
     }
 
-    private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float, deep: Boolean): Bitmap {
+    private fun cropYToBitmap(img: Image, rot: Int, topRatio: Float): Bitmap {
         val rw = img.width; val rh = img.height
         val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
-        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-        val step = if (deep) { if (uw > 1280) 2 else 1 } else { if (uw > 720) 2 else 1 }
+        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1); val step = if (uw >= 1000) 2 else 1
         val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
         val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
         val px = IntArray(outW * outH)
-        for (oy in 0 until outH) {
-            val uy = y0 + oy * step; val off = oy * outW
-            for (ox in 0 until outW) {
-                val ux = ox * step; val rx: Int; val ry: Int
-                when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; 270 -> { rx = rw - 1 - uy; ry = ux }; else -> { rx = ux; ry = uy } }
-                val pos = ry * rs + rx * ps
-                val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
-                px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
+        if (rot == 0 && ps == 1) {
+            val rowBuf = ByteArray(rw)
+            for (oy in 0 until outH) {
+                val start = (y0 + oy * step) * rs
+                if (start + rw <= lim) {
+                    buf.position(start); buf.get(rowBuf, 0, rw)
+                    val off = oy * outW
+                    for (ox in 0 until outW) { val yv = rowBuf[ox * step].toInt() and 0xFF; px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv }
+                }
+            }
+        } else {
+            for (oy in 0 until outH) {
+                val uy = y0 + oy * step; val off = oy * outW
+                for (ox in 0 until outW) {
+                    val ux = ox * step; val rx: Int; val ry: Int
+                    when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; else -> { rx = rw - 1 - uy; ry = ux } }
+                    val pos = ry * rs + rx * ps
+                    val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
+                    px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
+                }
             }
         }
         return Bitmap.createBitmap(px, outW, outH, Bitmap.Config.ARGB_8888)
     }
 
     private suspend fun scanFallbackRetriever(
-        context: Context, uri: Uri, recognizer: TextRecognizer, topRatio: Float, stepMs: Long, onProgress: (Int) -> Unit
+        context: Context, uri: Uri, lang: SubtitleLanguage, topRatio: Float, stepMs: Long, onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
-        val r = MediaMetadataRetriever(); val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
+        val r = MediaMetadataRetriever(); val rec = makeRecognizer(lang); val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
         try {
             r.setDataSource(context, uri)
             val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
@@ -173,19 +211,17 @@ object SubtitleDetector {
             var tMs = 0L
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
-                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
+                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960)
                 else r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 val boxes = if (full != null) {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
                     val crop = if (y0 > 0) Bitmap.createBitmap(full, 0, y0, full.width, max(1, full.height - y0)).also { full.recycle() } else full
-                    val text = recognizer.process(InputImage.fromBitmap(crop, 0)).awaitResult()
+                    val text = rec.process(InputImage.fromBitmap(crop, 0)).awaitResult()
                     extractBoxes(text, crop.width, crop.height, topRatio).also { crop.recycle() }
                 } else emptyList()
-                rawFrames.add(tMs to boxes)
-                onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100))
-                tMs += stepMs
+                rawFrames.add(tMs to boxes); onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100)); tMs += stepMs
             }
-        } finally { runCatching { r.release() } }
+        } finally { runCatching { r.release() }; runCatching { rec.close() } }
         return rawFrames
     }
 
