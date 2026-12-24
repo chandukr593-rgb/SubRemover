@@ -24,7 +24,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,6 +44,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun SubRemoverScreen() {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
     val queue by VideoProcessService.queue.collectAsState()
@@ -256,13 +259,24 @@ fun SubRemoverScreen() {
             Text("History (${history.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
             history.forEach { h ->
                 val bmp = remember(h.thumbPath) { if (h.thumbPath.isNotEmpty()) BitmapFactory.decodeFile(h.thumbPath) else null }
+                val cleanDur = if (h.durationText.length == 12 && h.durationText.startsWith("00:")) h.durationText.drop(3) else h.durationText
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                             if (bmp != null) Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else Text("🎬", fontSize = 18.sp)
                         }
                         Text(h.status, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (h.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                        Text(h.durationText, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                                clipboard.setText(AnnotatedString(cleanDur))
+                                Toast.makeText(context, "Copied: $cleanDur", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("📋 $cleanDur", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
+                        }
                     }
                 }
             }
