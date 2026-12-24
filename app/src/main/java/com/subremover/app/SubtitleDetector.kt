@@ -31,7 +31,6 @@ object SubtitleDetector {
     private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
-    // Boosts crisp subtitle text (208+) & dark outline (<=48) while softening busy floral/paper backgrounds
     private val SUB_LUT = IntArray(256) { yv ->
         val m = when {
             yv >= 208 -> 255
@@ -255,7 +254,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.050f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.050f; val padY = 0.018f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
