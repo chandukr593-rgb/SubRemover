@@ -245,7 +245,7 @@ class VideoProcessService : Service() {
         return try { r.setDataSource(ctx, uri); (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 8_000_000) to (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) } catch (_: Exception) { 8_000_000 to 0L } finally { runCatching { r.release() } }
     }
 
-    private fun formatDur(ms: Long): String = "%02d:%02d:%02d.%03d".format(Locale.US, ms / 3_600_000L, (ms % 3_600_000L) / 60_000L, (ms % 60_000L) / 1_000L, ms % 1_000L)
+    private fun formatDur(ms: Long): String = "%02d:%02d.%03d".format(Locale.US, ms / 60_000L, (ms % 60_000L) / 1_000L, ms % 1_000L)
 
     private suspend fun saveToGallery(ctx: Context, src: File): Uri? = withContext(Dispatchers.IO) {
         val values = ContentValues().apply {
