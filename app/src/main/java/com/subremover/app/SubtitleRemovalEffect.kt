@@ -140,9 +140,9 @@ class SubtitleRemovalEffect(
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                vec2 inner = max(halfSize - vec2(10.0, 7.0), vec2(1.0));
+                vec2 inner = max(halfSize - vec2(8.0, 5.0), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0));
-                return clamp(1.0 - smoothstep(0.0, 9.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 6.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
