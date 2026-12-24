@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -63,9 +64,21 @@ fun SubRemoverScreen() {
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var installErr by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) { VideoProcessService.loadHistory(context); updateInfo = AppUpdater.checkForUpdate() }
-    LaunchedEffect(queue.size, history.size, isRunning, dlState.isDownloading) { cacheText = VideoProcessService.getCacheSizeText(context) }
+    LaunchedEffect(updateInfo) {
+        val info = updateInfo ?: return@LaunchedEffect
+        val ready = AppUpdater.isApkReady(context, info.versionCode)
+        val savedPct = AppUpdater.getSavedProgress(context, info.versionCode)
+        if (!ready && savedPct in 1..99 && !dlState.isDownloading) {
+            VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl)
+        }
+    }
+    LaunchedEffect(queue.size, history.size, isRunning, dlState.isDownloading) {
+        cacheText = VideoProcessService.getCacheSizeText(context)
+        while (isRunning || dlState.isDownloading) { delay(1000L); cacheText = VideoProcessService.getCacheSizeText(context) }
+    }
 
     fun manualCheckUpdate() {
         if (isCheckingUpdate) return
@@ -84,25 +97,31 @@ fun SubRemoverScreen() {
 
     if (updateInfo != null) {
         val info = updateInfo!!
-        val savedPct = AppUpdater.getSavedProgress(context, info.versionCode)
-        val shownPct = if (dlState.isDownloading || dlState.progress > 0) dlState.progress else savedPct
+        val ready = AppUpdater.isApkReady(context, info.versionCode)
+        val shownPct = if (ready) 100 else if (dlState.isDownloading) dlState.progress else AppUpdater.getSavedProgress(context, info.versionCode)
+        val shownErr = installErr ?: dlState.error
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Update Zaroori Hai (v${info.versionName})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Naya update aa gaya hai! Back karne par bhi download chalta rahega aur wahi % se resume hoga.")
+                    Text(if (ready) "Update 100% download ho chuka hai! Install Now par tap karein." else "Naya update aa gaya hai! Back karne par bhi download chalta rahega.")
                     if (dlState.isDownloading || shownPct > 0) {
                         LinearProgressIndicator(progress = { shownPct / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text(if (dlState.isDownloading) "Fast Downloading... $shownPct%" else "Saved: $shownPct% (Resume ready)")
+                        Text(if (ready) "Download Complete: 100%" else "Fast Downloading... $shownPct%")
                     }
-                    if (dlState.error != null) Text(dlState.error!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                    if (shownErr != null) Text(shownErr, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
             },
             confirmButton = {
-                Button(enabled = !dlState.isDownloading, onClick = { VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl) }) {
-                    Text(if (dlState.isDownloading) "Downloading $shownPct%" else if (shownPct > 0) "Resume ($shownPct%)" else "Update Now")
-                }
+                Button(
+                    enabled = !dlState.isDownloading,
+                    onClick = {
+                        installErr = null
+                        if (ready) installErr = AppUpdater.installSavedApk(context, info.versionCode)
+                        else VideoProcessService.startUpdate(context, info.versionCode, info.apkUrl)
+                    }
+                ) { Text(if (ready) "Install Now" else if (dlState.isDownloading) "Downloading $shownPct%" else "Update Now") }
             }
         )
     }
