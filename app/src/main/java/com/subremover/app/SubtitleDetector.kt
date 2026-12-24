@@ -227,7 +227,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, w: Int, h: Int, topRatio: Float): List<GlBox> {
         if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.036f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.055f; val padY = 0.024f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
