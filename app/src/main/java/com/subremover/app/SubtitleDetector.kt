@@ -31,11 +31,12 @@ object SubtitleDetector {
     private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
+    // Isolates solid vivid digital subtitle colors (212+) and crisp jet-black outlines (<=45)
     private val SUB_LUT = IntArray(256) { yv ->
         val m = when {
-            yv >= 208 -> 255
-            yv <= 48 -> 0
-            else -> 65 + ((yv - 49) * 105) / 158
+            yv >= 212 -> 255
+            yv <= 45 -> 0
+            else -> 65 + ((yv - 46) * 105) / 165
         }
         (0xFF shl 24) or (m shl 16) or (m shl 8) or m
     }
@@ -232,24 +233,27 @@ object SubtitleDetector {
         return rawFrames
     }
 
-    private fun hasCleanSubtitleColor(bmp: Bitmap, b: Rect): Boolean {
+    private fun hasSolidDigitalSubtitle(bmp: Bitmap, b: Rect): Boolean {
         val l = b.left.coerceIn(0, bmp.width - 1); val r = b.right.coerceIn(l + 1, bmp.width)
         val t = b.top.coerceIn(0, bmp.height - 1); val bt = b.bottom.coerceIn(t + 1, bmp.height)
         val sx = max(1, (r - l) / 16); val sy = max(1, (bt - t) / 8)
-        var minL = 255; var maxL = 0; var pureBright = 0; var pureDark = 0
+        var total = 0; var pureBright = 0; var pureDark = 0
         var y = t
         while (y < bt) {
             var x = l
             while (x < r) {
                 val p = bmp.getPixel(x, y) and 0xFF
-                if (p < minL) minL = p; if (p > maxL) maxL = p
                 if (p >= 205) pureBright++
                 if (p <= 52) pureDark++
+                total++
                 x += sx
             }
             y += sy
         }
-        return (pureBright >= 2 && pureDark >= 2 && (maxL - minL) >= 135) || (pureBright >= 4 && (maxL - minL) >= 115)
+        if (total == 0) return false
+        val br = pureBright.toFloat() / total
+        val dr = pureDark.toFloat() / total
+        return (br >= 0.08f && dr >= 0.06f) || br >= 0.16f
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
@@ -264,7 +268,7 @@ object SubtitleDetector {
                 if (boxH > 0.14f || boxH < 0.009f) continue
                 val cx = (b.left + b.right) * 0.5f / w; val cy = topRatio + ((b.top + b.bottom) * 0.5f / h) * hRatio
                 if (cy < 0.72f && (cx < 0.28f || cx > 0.72f)) continue
-                if (!hasCleanSubtitleColor(bmp, b)) continue
+                if (!hasSolidDigitalSubtitle(bmp, b)) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                 val bt = (topRatio + (b.bottom.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
