@@ -140,11 +140,11 @@ class SubtitleRemovalEffect(
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                float r = clamp(min(halfSize.y * 0.80, halfSize.x * 0.42), 8.0, 36.0);
-                vec2 outer = max(halfSize - vec2(6.0, 6.0), vec2(r + 1.0));
+                float r = clamp(min(halfSize.y * 0.85, halfSize.x * 0.45), 8.0, 38.0);
+                vec2 outer = max(halfSize - vec2(4.0, 4.0), vec2(r + 1.0));
                 vec2 inner = max(outer - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(-6.0, 6.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(-8.0, 12.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -201,7 +201,7 @@ class SubtitleRemovalEffect(
                 float wL = 1.0/(dxL*dxL+40.0); float wR = 1.0/(dxR*dxR+40.0); float wB = 1.0/(dyB*dyB+40.0); float wT = 1.0/(dyT*dyT+40.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
                 float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
-                return clamp(mix(d, (leftCol + rightCol + botCol + topCol) * 0.25, 0.25) + g, 0.0, 1.0);
+                return clamp(d + g, 0.0, 1.0);
             }
 
             void main() {
@@ -225,7 +225,7 @@ class SubtitleRemovalEffect(
                     float blurLuma = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
                     float bgLuma = dot(bgFill, vec3(0.299, 0.587, 0.114));
                     float textGlow = smoothstep(0.015, 0.11, abs(blurLuma - bgLuma));
-                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.62 + textGlow * 0.34) : naturalBlur;
+                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.42 + textGlow * 0.45) : naturalBlur;
                     outCol = mix(outCol, replaced, best);
                 }
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
