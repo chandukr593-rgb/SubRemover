@@ -148,7 +148,7 @@ class SubtitleRemovalEffect(
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 17.0 / uTexSize;
+                vec2 px = 20.0 / uTexSize;
                 vec3 s = texture2D(uTexSampler, uv).rgb * 0.16;
                 s += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
                 s += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
@@ -216,7 +216,11 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
                 if (best > 0.001) {
                     vec3 naturalBlur = sampleSoftBlur(uv);
-                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, sampleSeamlessFill(uv, box), 0.20) : naturalBlur;
+                    vec3 bgFill = sampleSeamlessFill(uv, box);
+                    float blurLuma = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
+                    float bgLuma = dot(bgFill, vec3(0.299, 0.587, 0.114));
+                    float whiteGlow = smoothstep(0.05, 0.22, blurLuma - bgLuma);
+                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.06 + whiteGlow * 0.46) : naturalBlur;
                     outCol = mix(outCol, replaced, best);
                 }
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
