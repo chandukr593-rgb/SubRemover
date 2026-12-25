@@ -140,9 +140,9 @@ class SubtitleRemovalEffect(
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                vec2 inner = max(halfSize - vec2(10.0, 6.0), vec2(1.0));
+                vec2 inner = max(halfSize - vec2(14.0, 8.0), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0));
-                return clamp(1.0 - smoothstep(0.0, 10.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 14.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -177,18 +177,20 @@ class SubtitleRemovalEffect(
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                vec3 topCol = localRow6(uv.x, box.w + px.y*5.0, box.w + px.y*11.0, px.x*10.0);
-                vec3 botCol = localRow6(uv.x, box.y - px.y*5.0, box.y - px.y*11.0, px.x*10.0);
-                vec3 leftCol = localCol6(box.x - px.x*5.0, box.x - px.x*11.0, uv.y, px.y*8.0);
-                vec3 rightCol = localCol6(box.z + px.x*5.0, box.z + px.x*11.0, uv.y, px.y*8.0);
+                vec3 topCol = localRow6(uv.x, box.w + px.y*5.0, box.w + px.y*12.0, px.x*20.0);
+                vec3 botCol = localRow6(uv.x, box.y - px.y*5.0, box.y - px.y*12.0, px.x*20.0);
+                vec3 leftCol = localCol6(box.x - px.x*5.0, box.x - px.x*12.0, uv.y, px.y*10.0);
+                vec3 rightCol = localCol6(box.z + px.x*5.0, box.z + px.x*12.0, uv.y, px.y*10.0);
                 float lTop = dot(topCol, vec3(0.299,0.587,0.114));
                 float lBot = dot(botCol, vec3(0.299,0.587,0.114));
                 float lSide = dot((leftCol + rightCol) * 0.5, vec3(0.299,0.587,0.114));
                 botCol = mix(botCol, mix(topCol, (leftCol + rightCol)*0.5, 0.4), smoothstep(0.10, 0.28, min(lTop, lSide) - lBot));
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
-                float wL = 1.0/(dxL*dxL+30.0); float wR = 1.0/(dxR*dxR+30.0); float wB = 1.0/(dyB*dyB+30.0); float wT = 1.0/(dyT*dyT+30.0);
+                float wL = 1.0/(dxL*dxL+36.0); float wR = 1.0/(dxR*dxR+36.0); float wB = 1.0/(dyB*dyB+36.0); float wT = 1.0/(dyT*dyT+36.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
+                vec3 avg4 = (leftCol + rightCol + botCol + topCol) * 0.25;
+                d = mix(d, avg4, 0.18);
                 float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
                 return clamp(d + g, 0.0, 1.0);
             }
