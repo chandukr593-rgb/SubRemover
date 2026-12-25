@@ -34,8 +34,8 @@ object SubtitleDetector {
     private val SUB_LUT = IntArray(256) { yv ->
         val m = when {
             yv >= 205 -> 255
-            yv <= 48 -> 0
-            else -> 70 + ((yv - 49) * 95) / 155
+            yv <= 46 -> 0
+            else -> 70 + ((yv - 47) * 95) / 157
         }
         (0xFF shl 24) or (m shl 16) or (m shl 8) or m
     }
@@ -49,7 +49,7 @@ object SubtitleDetector {
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea,
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
-        val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.54f else 0.0f
+        val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
         val stepMs = if (scanSpeed == ScanSpeed.DEEP) 55L else 90L
         val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
         val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
@@ -131,6 +131,10 @@ object SubtitleDetector {
                                                     boxes = extractBoxes(text2, bmp, topRatio)
                                                 } finally { lutBmp.recycle() }
                                             }
+                                            if (boxes.none { (1f - it.bottom) > 0.80f }) {
+                                                val backup = findTightBottomClusters(bmp, topRatio)
+                                                if (backup != null) boxes = boxes + backup
+                                            }
                                             if (!deep) lastBoxes = boxes
                                             rawFrames.add((ptsUs / 1000L) to boxes)
                                         } finally { bmp.recycle(); recPool.send(rec); sem.release() }
@@ -154,6 +158,47 @@ object SubtitleDetector {
         src.getPixels(px, 0, w, 0, 0, w, h)
         for (i in px.indices) px[i] = SUB_LUT[px[i] and 0xFF]
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun findTightBottomClusters(bmp: Bitmap, topRatio: Float): GlBox? {
+        val w = bmp.width; val h = bmp.height; val hRatio = 1f - topRatio
+        val y1 = (((0.82f - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
+        val y2 = (((0.96f - topRatio) / hRatio) * h).toInt().coerceIn(y1 + 1, h)
+        val maxGap = (w * 0.035f).toInt().coerceAtLeast(8)
+        var bestBox: GlBox? = null; var bestScore = 0
+        var cMinX = -1; var cMaxX = -1; var cMinY = h; var cMaxY = -1; var cHits = 0; var lastX = -999
+
+        fun flush() {
+            if (cHits >= 6 && cMaxX > cMinX && cMaxY > cMinY) {
+                val lNorm = cMinX.toFloat() / w; val rNorm = cMaxX.toFloat() / w
+                val boxH = ((cMaxY - cMinY).toFloat() / h) * hRatio
+                if (lNorm < 0.58f && rNorm > 0.42f && boxH in 0.012f..0.11f && cHits > bestScore) {
+                    bestScore = cHits
+                    val l = (lNorm - 0.052f).coerceIn(0f, 1f); val r = (rNorm + 0.052f).coerceIn(0f, 1f)
+                    val t = (topRatio + (cMinY.toFloat() / h) * hRatio - 0.022f).coerceIn(0f, 1f)
+                    val bt = (topRatio + (cMaxY.toFloat() / h) * hRatio + 0.022f).coerceIn(0f, 1f)
+                    bestBox = GlBox(l, (1f - bt).coerceIn(0f, 1f), r, (1f - t).coerceIn(0f, 1f))
+                }
+            }
+            cMinX = -1; cMaxX = -1; cMinY = h; cMaxY = -1; cHits = 0
+        }
+
+        for (x in (w * 0.14f).toInt() until (w * 0.86f).toInt() step 2) {
+            var hasW = false; var hasB = false; var colMinY = h; var colMaxY = -1
+            for (y in y1 until y2 step 2) {
+                val p = bmp.getPixel(x, y) and 0xFF
+                if (p >= 224) { hasW = true; if (y < colMinY) colMinY = y; if (y > colMaxY) colMaxY = y }
+                else if (p <= 42) hasB = true
+            }
+            if (hasW && hasB) {
+                if (cMinX >= 0 && (x - lastX) > maxGap) flush()
+                if (cMinX < 0) cMinX = x
+                cMaxX = x; lastX = x; cHits++
+                if (colMinY < cMinY) cMinY = colMinY; if (colMaxY > cMaxY) cMaxY = colMaxY
+            }
+        }
+        flush()
+        return bestBox
     }
 
     private fun cropCleanGray(img: Image, rot: Int, topRatio: Float, deep: Boolean): Bitmap {
@@ -246,12 +291,12 @@ object SubtitleDetector {
             while (x < r) { val p = bmp.getPixel(x, y) and 0xFF; if (p < minL) minL = p; if (p > maxL) maxL = p; x += sx }
             y += sy
         }
-        return maxL >= 208 && minL <= 54 && (maxL - minL) >= 135
+        return maxL >= 218 && minL <= 48 && (maxL - minL) >= 155
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.056f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.052f; val padY = 0.022f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -261,10 +306,8 @@ object SubtitleDetector {
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
                 if (boxH > 0.14f || boxH < 0.008f) continue
-                val leftNorm = b.left.toFloat() / w; val rightNorm = b.right.toFloat() / w
-                if (topRatio > 0f && (leftNorm >= 0.60f || rightNorm <= 0.40f)) continue
                 if (!hasCleanContrast(bmp, b)) continue
-                val l = (leftNorm - padX).coerceIn(0f, 1f); val r = (rightNorm + padX).coerceIn(0f, 1f)
+                val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                 val bt = (topRatio + (b.bottom.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
                 if (r > l && bt > t) rects.add(floatArrayOf(l, t, r, bt))
