@@ -26,9 +26,9 @@ enum class ScanSpeed { DEEP, FAST }
 
 object SubtitleDetector {
 
-    private const val PRE_ROLL_MS = 140L
+    private const val PRE_ROLL_MS = 160L
     private const val POST_ROLL_MS = 180L
-    private const val MAX_GAP_BRIDGE = 3
+    private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
     private fun makeRecognizer(lang: SubtitleLanguage): TextRecognizer = when (lang) {
@@ -41,7 +41,7 @@ object SubtitleDetector {
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
     ): List<TimedBoxes> = withContext(Dispatchers.Default) {
         val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.54f else 0.0f
-        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 65L else 95L
+        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 55L else 90L
         val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
         val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
         else scanFallbackRetriever(context, videoUri, language, topRatio, stepMs, onProgress).toMutableList()
@@ -74,7 +74,7 @@ object SubtitleDetector {
         val sem = Semaphore(workers)
         val rawFrames = Collections.synchronizedList(mutableListOf<Pair<Long, List<GlBox>>>())
         val deep = scanSpeed == ScanSpeed.DEEP
-        val stepUs = if (deep) 65_000L else 95_000L
+        val stepUs = if (deep) 55_000L else 90_000L
 
         try {
             codec.configure(format, null, null, 0); codec.start()
@@ -107,7 +107,7 @@ object SubtitleDetector {
                                     if (chg) prevSig = sig; chg
                                 }
                                 if (needOcr) {
-                                    val bmp = cropCleanGray(img, rot, topRatio)
+                                    val bmp = cropCleanGray(img, rot, topRatio, deep)
                                     codec.releaseOutputBuffer(outIdx, false)
                                     sem.acquire()
                                     jobs.add(launch(Dispatchers.Default) {
@@ -133,11 +133,11 @@ object SubtitleDetector {
         return rawFrames
     }
 
-    private fun cropCleanGray(img: Image, rot: Int, topRatio: Float): Bitmap {
+    private fun cropCleanGray(img: Image, rot: Int, topRatio: Float, deep: Boolean): Bitmap {
         val rw = img.width; val rh = img.height
         val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
         val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-        val step = if (uw > 960) 2 else 1
+        val step = if (deep) { if (uw > 1280) 2 else 1 } else { if (uw >= 1000) 2 else 1 }
         val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
         val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
         val px = IntArray(outW * outH)
@@ -199,7 +199,7 @@ object SubtitleDetector {
             var tMs = 0L
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
-                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960)
+                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
                 else r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 val boxes = if (full != null) {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
@@ -223,12 +223,12 @@ object SubtitleDetector {
             while (x < r) { val p = bmp.getPixel(x, y) and 0xFF; if (p < minL) minL = p; if (p > maxL) maxL = p; x += sx }
             y += sy
         }
-        return maxL >= 195 && minL <= 58 && (maxL - minL) >= 120
+        return maxL >= 210 && minL <= 52 && (maxL - minL) >= 140
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.038f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.056f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -238,8 +238,10 @@ object SubtitleDetector {
                 val b = line.boundingBox ?: continue
                 val boxH = (b.height().toFloat() / h) * hRatio
                 if (boxH > 0.14f || boxH < 0.008f) continue
+                val leftNorm = b.left.toFloat() / w; val rightNorm = b.right.toFloat() / w
+                if (topRatio > 0f && (leftNorm >= 0.60f || rightNorm <= 0.40f)) continue
                 if (!hasCleanContrast(bmp, b)) continue
-                val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
+                val l = (leftNorm - padX).coerceIn(0f, 1f); val r = (rightNorm + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                 val bt = (topRatio + (b.bottom.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
                 if (r > l && bt > t) rects.add(floatArrayOf(l, t, r, bt))
@@ -268,21 +270,6 @@ object SubtitleDetector {
     private fun buildSmoothedTimeline(rawFrames: List<Pair<Long, List<GlBox>>>, stepMs: Long): List<TimedBoxes> {
         if (rawFrames.isEmpty()) return emptyList()
         val smoothed = rawFrames.map { it.second }.toMutableList()
-        // Drop single-frame isolated false-positive blurs on non-subtitle objects
-        for (i in smoothed.indices) {
-            if (smoothed[i].isNotEmpty()) {
-                smoothed[i] = smoothed[i].filter { box ->
-                    var confirmed = false
-                    for (j in max(0, i - 2)..min(smoothed.size - 1, i + 2)) {
-                        if (j == i) continue
-                        if (smoothed[j].any { o -> min(box.top, o.top) > max(box.bottom, o.bottom) && min(box.right, o.right) > max(box.left, o.left) }) {
-                            confirmed = true; break
-                        }
-                    }
-                    confirmed
-                }
-            }
-        }
         for (i in smoothed.indices) {
             if (smoothed[i].isNotEmpty()) {
                 var end = i + 1
