@@ -144,25 +144,30 @@ class SubtitleRemovalEffect(
                 vec2 outer = max(halfSize - vec2(4.0, 4.0), vec2(r + 1.0));
                 vec2 inner = max(outer - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(-8.0, 12.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(-10.0, 14.0, dist), 0.0, 1.0);
             }
 
+            // Pure 16-tap 68px Wide Blur (zero center tap = 0% readable letters, 0% highlighter)
             vec3 sampleSoftBlur(vec2 uv) {
                 vec2 px = 1.0 / uTexSize;
                 vec3 s = vec3(0.0);
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 12.0,   6.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( -6.0,  12.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-12.0,  -6.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(  6.0, -12.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 18.0,  16.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-16.0,  18.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-18.0, -16.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 16.0, -18.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 30.0,  11.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-11.0,  30.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-30.0, -11.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 11.0, -30.0), 0.0, 1.0)).rgb;
-                return s / 12.0;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 10.0,   4.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -4.5,  10.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-10.0,  -4.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  4.5, -10.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 15.0,  12.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-12.0,  15.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-15.0, -12.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 12.0, -15.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 26.0,  10.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-10.0,  26.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-26.0, -10.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 10.0, -26.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 24.0,  24.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-24.0,  24.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-24.0, -24.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 24.0, -24.0), 0.0, 1.0)).rgb;
+                return s / 16.0;
             }
 
             vec3 localRow4(float cx, float y1, float y2, float dx) {
@@ -171,37 +176,17 @@ class SubtitleRemovalEffect(
                 return mix(a, b, smoothstep(0.06, 0.20, dot(b, vec3(0.299,0.587,0.114)) - dot(a, vec3(0.299,0.587,0.114))));
             }
 
-            vec3 localCol2(float x1, float x2, float cy) {
-                vec3 a = texture2D(uTexSampler, clamp(vec2(x1, cy), 0.0, 1.0)).rgb;
-                vec3 b = texture2D(uTexSampler, clamp(vec2(x2, cy), 0.0, 1.0)).rgb;
-                return mix(a, b, smoothstep(0.06, 0.20, dot(b, vec3(0.299,0.587,0.114)) - dot(a, vec3(0.299,0.587,0.114))));
-            }
-
-            vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
+            vec3 sampleOuterAvg(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
                 float bw = max(box.z - box.x, 0.001);
                 float rx = clamp((uv.x - box.x) / bw, 0.0, 1.0);
-                float ty1 = box.w + px.y * 5.0; float ty2 = box.w + px.y * 12.0;
-                float by1 = box.y - px.y * 5.0; float by2 = box.y - px.y * 12.0;
                 float dx = px.x * 22.0;
-
-                vec3 t1 = localRow4(box.x + bw*0.18, ty1, ty2, dx); vec3 t2 = localRow4(box.x + bw*0.50, ty1, ty2, dx); vec3 t3 = localRow4(box.x + bw*0.82, ty1, ty2, dx);
-                vec3 b1 = localRow4(box.x + bw*0.18, by1, by2, dx); vec3 b2 = localRow4(box.x + bw*0.50, by1, by2, dx); vec3 b3 = localRow4(box.x + bw*0.82, by1, by2, dx);
-                vec3 topCol = (rx < 0.5) ? mix(t1, t2, smoothstep(0.15, 0.50, rx)) : mix(t2, t3, smoothstep(0.50, 0.85, rx));
-                vec3 botCol = (rx < 0.5) ? mix(b1, b2, smoothstep(0.15, 0.50, rx)) : mix(b2, b3, smoothstep(0.50, 0.85, rx));
-                vec3 leftCol = localCol2(box.x - px.x*5.0, box.x - px.x*12.0, uv.y);
-                vec3 rightCol = localCol2(box.z + px.x*5.0, box.z + px.x*12.0, uv.y);
-
-                float lTop = dot(topCol, vec3(0.299,0.587,0.114)); float lBot = dot(botCol, vec3(0.299,0.587,0.114));
-                float lSide = dot((leftCol + rightCol) * 0.5, vec3(0.299,0.587,0.114));
-                botCol = mix(botCol, mix(topCol, (leftCol + rightCol)*0.5, 0.4), smoothstep(0.10, 0.28, min(lTop, lSide) - lBot));
-
-                float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
-                float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
-                float wL = 1.0/(dxL*dxL+40.0); float wR = 1.0/(dxR*dxR+40.0); float wB = 1.0/(dyB*dyB+40.0); float wT = 1.0/(dyT*dyT+40.0);
-                vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
-                float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
-                return clamp(d + g, 0.0, 1.0);
+                vec3 t1 = localRow4(box.x + bw*0.2, box.w + px.y*6.0, box.w + px.y*14.0, dx);
+                vec3 t2 = localRow4(box.x + bw*0.8, box.w + px.y*6.0, box.w + px.y*14.0, dx);
+                vec3 b1 = localRow4(box.x + bw*0.2, box.y - px.y*6.0, box.y - px.y*14.0, dx);
+                vec3 b2 = localRow4(box.x + bw*0.8, box.y - px.y*6.0, box.y - px.y*14.0, dx);
+                vec3 topCol = mix(t1, t2, rx); vec3 botCol = mix(b1, b2, rx);
+                return mix(botCol, topCol, clamp((uv.y - box.y) / max(box.w - box.y, 0.001), 0.0, 1.0));
             }
 
             void main() {
@@ -221,11 +206,14 @@ class SubtitleRemovalEffect(
                 if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
                 if (best > 0.001) {
                     vec3 naturalBlur = sampleSoftBlur(uv);
-                    vec3 bgFill = sampleSeamlessFill(uv, box);
-                    float blurLuma = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
-                    float bgLuma = dot(bgFill, vec3(0.299, 0.587, 0.114));
-                    float textGlow = smoothstep(0.015, 0.11, abs(blurLuma - bgLuma));
-                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.42 + textGlow * 0.45) : naturalBlur;
+                    vec3 replaced = naturalBlur;
+                    if (uSeamless == 1) {
+                        vec3 bgAvg = sampleOuterAvg(uv, box);
+                        float blurL = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
+                        float bgL = dot(bgAvg, vec3(0.299, 0.587, 0.114));
+                        float whiteGlare = smoothstep(0.08, 0.25, blurL - bgL);
+                        replaced = mix(naturalBlur, bgAvg, whiteGlare * 0.28);
+                    }
                     outCol = mix(outCol, replaced, best);
                 }
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
