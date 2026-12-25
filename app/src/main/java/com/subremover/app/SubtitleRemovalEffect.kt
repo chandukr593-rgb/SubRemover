@@ -147,18 +147,23 @@ class SubtitleRemovalEffect(
                 return clamp(1.0 - smoothstep(-6.0, 6.0, dist), 0.0, 1.0);
             }
 
+            // 12-tap Spiral Bokeh Blur (zero center tap = zero ghost text echo)
             vec3 sampleSoftBlur(vec2 uv) {
-                vec2 px = 20.0 / uTexSize;
-                vec3 s = texture2D(uTexSampler, uv).rgb * 0.16;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv - vec2(px.x, 0.0), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv + vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv - vec2(0.0, px.y), 0.0, 1.0)).rgb * 0.12;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*0.9, px.y*0.9), 0.0, 1.0)).rgb * 0.09;
-                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*0.9, px.y*0.9), 0.0, 1.0)).rgb * 0.09;
-                s += texture2D(uTexSampler, clamp(uv + vec2(px.x*0.9, -px.y*0.9), 0.0, 1.0)).rgb * 0.09;
-                s += texture2D(uTexSampler, clamp(uv + vec2(-px.x*0.9, -px.y*0.9), 0.0, 1.0)).rgb * 0.09;
-                return s;
+                vec2 px = 1.0 / uTexSize;
+                vec3 s = vec3(0.0);
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  4.5,   2.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -2.0,   4.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -4.5,  -2.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  2.0,  -4.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  7.5,   7.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -7.0,   7.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -7.5,  -7.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  7.0,  -7.5), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 15.0,   5.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -5.0,  15.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-15.0,  -5.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  5.0, -15.0), 0.0, 1.0)).rgb;
+                return s / 12.0;
             }
 
             vec3 localRow4(float cx, float y1, float y2, float dx) {
@@ -220,7 +225,7 @@ class SubtitleRemovalEffect(
                     float blurLuma = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
                     float bgLuma = dot(bgFill, vec3(0.299, 0.587, 0.114));
                     float whiteGlow = smoothstep(0.05, 0.22, blurLuma - bgLuma);
-                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.06 + whiteGlow * 0.46) : naturalBlur;
+                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.08 + whiteGlow * 0.48) : naturalBlur;
                     outCol = mix(outCol, replaced, best);
                 }
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
