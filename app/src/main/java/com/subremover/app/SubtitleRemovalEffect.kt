@@ -140,11 +140,11 @@ class SubtitleRemovalEffect(
                 if (uv.x < box.x || uv.x > box.z || uv.y < box.y || uv.y > box.w) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                float r = clamp(min(halfSize.y * 0.75, halfSize.x * 0.38), 6.0, 32.0);
-                vec2 outer = max(halfSize - vec2(6.0, 5.0), vec2(r + 1.0));
+                float r = clamp(min(halfSize.y * 0.80, halfSize.x * 0.42), 8.0, 36.0);
+                vec2 outer = max(halfSize - vec2(6.0, 6.0), vec2(r + 1.0));
                 vec2 inner = max(outer - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(-5.0, 4.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(-6.0, 6.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -196,10 +196,10 @@ class SubtitleRemovalEffect(
                 vec3 bA3 = localRow6(box.x + bw * 0.82, by1, by2, dx);
                 vec3 bSmooth = (rx < 0.5) ? mix(bA1, bA2, smoothstep(0.15, 0.50, rx)) : mix(bA2, bA3, smoothstep(0.50, 0.85, rx));
 
-                vec3 topCol = mix(tLocal, tSmooth, 0.55);
-                vec3 botCol = mix(bLocal, bSmooth, 0.55);
-                vec3 leftCol = localCol6(box.x - px.x*5.0, box.x - px.x*12.0, uv.y, px.y*12.0);
-                vec3 rightCol = localCol6(box.z + px.x*5.0, box.z + px.x*12.0, uv.y, px.y*12.0);
+                vec3 topCol = mix(tLocal, tSmooth, 0.90);
+                vec3 botCol = mix(bLocal, bSmooth, 0.90);
+                vec3 leftCol = localCol6(box.x - px.x*5.0, box.x - px.x*12.0, uv.y, px.y*16.0);
+                vec3 rightCol = localCol6(box.z + px.x*5.0, box.z + px.x*12.0, uv.y, px.y*16.0);
 
                 float lTop = dot(topCol, vec3(0.299,0.587,0.114));
                 float lBot = dot(botCol, vec3(0.299,0.587,0.114));
@@ -210,6 +210,8 @@ class SubtitleRemovalEffect(
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
                 float wL = 1.0/(dxL*dxL+40.0); float wR = 1.0/(dxR*dxR+40.0); float wB = 1.0/(dyB*dyB+40.0); float wT = 1.0/(dyT*dyT+40.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
+                vec3 avg4 = (leftCol + rightCol + botCol + topCol) * 0.25;
+                d = mix(d, avg4, 0.25);
                 float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014;
                 return clamp(d + g, 0.0, 1.0);
             }
