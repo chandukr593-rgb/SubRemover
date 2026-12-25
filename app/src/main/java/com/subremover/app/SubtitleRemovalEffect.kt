@@ -150,18 +150,18 @@ class SubtitleRemovalEffect(
             vec3 sampleSoftBlur(vec2 uv) {
                 vec2 px = 1.0 / uTexSize;
                 vec3 s = vec3(0.0);
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 10.0,   5.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( -5.0,  10.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-10.0,  -5.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(  5.0, -10.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 15.0,  14.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-14.0,  15.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-15.0, -14.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 14.0, -15.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 24.0,  10.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-10.0,  24.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2(-24.0, -10.0), 0.0, 1.0)).rgb;
-                s += texture2D(uTexSampler, clamp(uv + px * vec2( 10.0, -24.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 12.0,   6.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( -6.0,  12.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-12.0,  -6.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(  6.0, -12.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 18.0,  16.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-16.0,  18.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-18.0, -16.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 16.0, -18.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 30.0,  11.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-11.0,  30.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2(-30.0, -11.0), 0.0, 1.0)).rgb;
+                s += texture2D(uTexSampler, clamp(uv + px * vec2( 11.0, -30.0), 0.0, 1.0)).rgb;
                 return s / 12.0;
             }
 
@@ -200,7 +200,8 @@ class SubtitleRemovalEffect(
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
                 float wL = 1.0/(dxL*dxL+40.0); float wR = 1.0/(dxR*dxR+40.0); float wB = 1.0/(dyB*dyB+40.0); float wT = 1.0/(dyT*dyT+40.0);
                 vec3 d = (leftCol*wL + rightCol*wR + botCol*wB + topCol*wT) / (wL + wR + wB + wT);
-                return mix(d, (leftCol + rightCol + botCol + topCol) * 0.25, 0.25);
+                float g = (fract(sin(dot(uv * uTexSize, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012;
+                return clamp(mix(d, (leftCol + rightCol + botCol + topCol) * 0.25, 0.25) + g, 0.0, 1.0);
             }
 
             void main() {
@@ -223,8 +224,8 @@ class SubtitleRemovalEffect(
                     vec3 bgFill = sampleSeamlessFill(uv, box);
                     float blurLuma = dot(naturalBlur, vec3(0.299, 0.587, 0.114));
                     float bgLuma = dot(bgFill, vec3(0.299, 0.587, 0.114));
-                    float textGlow = smoothstep(0.04, 0.18, abs(blurLuma - bgLuma));
-                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.36 + textGlow * 0.46) : naturalBlur;
+                    float textGlow = smoothstep(0.015, 0.11, abs(blurLuma - bgLuma));
+                    vec3 replaced = (uSeamless == 1) ? mix(naturalBlur, bgFill, 0.62 + textGlow * 0.34) : naturalBlur;
                     outCol = mix(outCol, replaced, best);
                 }
                 float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
