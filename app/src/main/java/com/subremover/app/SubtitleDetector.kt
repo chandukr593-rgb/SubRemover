@@ -31,6 +31,15 @@ object SubtitleDetector {
     private const val MAX_GAP_BRIDGE = 4
     private const val MAX_BOXES = 12
 
+    private val SUB_LUT = IntArray(256) { yv ->
+        val m = when {
+            yv >= 205 -> 255
+            yv <= 48 -> 0
+            else -> 70 + ((yv - 49) * 95) / 155
+        }
+        (0xFF shl 24) or (m shl 16) or (m shl 8) or m
+    }
+
     private fun makeRecognizer(lang: SubtitleLanguage): TextRecognizer = when (lang) {
         SubtitleLanguage.ENGLISH -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         SubtitleLanguage.HINDI -> TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
@@ -114,7 +123,14 @@ object SubtitleDetector {
                                         val rec = recPool.receive()
                                         try {
                                             val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                            val boxes = extractBoxes(text, bmp, topRatio)
+                                            var boxes = extractBoxes(text, bmp, topRatio)
+                                            if (boxes.isEmpty()) {
+                                                val lutBmp = toLutBitmap(bmp)
+                                                try {
+                                                    val text2 = rec.process(InputImage.fromBitmap(lutBmp, 0)).awaitResult()
+                                                    boxes = extractBoxes(text2, bmp, topRatio)
+                                                } finally { lutBmp.recycle() }
+                                            }
                                             if (!deep) lastBoxes = boxes
                                             rawFrames.add((ptsUs / 1000L) to boxes)
                                         } finally { bmp.recycle(); recPool.send(rec); sem.release() }
@@ -131,6 +147,13 @@ object SubtitleDetector {
             }
         } finally { runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release(); recognizers.forEach { runCatching { it.close() } } }
         return rawFrames
+    }
+
+    private fun toLutBitmap(src: Bitmap): Bitmap {
+        val w = src.width; val h = src.height; val px = IntArray(w * h)
+        src.getPixels(px, 0, w, 0, 0, w, h)
+        for (i in px.indices) px[i] = SUB_LUT[px[i] and 0xFF]
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun cropCleanGray(img: Image, rot: Int, topRatio: Float, deep: Boolean): Bitmap {
@@ -223,7 +246,7 @@ object SubtitleDetector {
             while (x < r) { val p = bmp.getPixel(x, y) and 0xFF; if (p < minL) minL = p; if (p > maxL) maxL = p; x += sx }
             y += sy
         }
-        return maxL >= 210 && minL <= 52 && (maxL - minL) >= 140
+        return maxL >= 208 && minL <= 54 && (maxL - minL) >= 135
     }
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
