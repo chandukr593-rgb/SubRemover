@@ -87,8 +87,6 @@ object SubtitleDetector {
         val mime = format.getString(MediaFormat.KEY_MIME)!!
         val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else readDurationUs(context, uri)
         val rot = readRotation(context, uri, format)
-        runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 0) }
-        runCatching { format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()) }
 
         val codec = MediaCodec.createDecoderByType(mime)
         val workers = 3
@@ -102,7 +100,15 @@ object SubtitleDetector {
 
         return try {
             withContext(decDisp) {
-                codec.configure(format, null, null, 0); codec.start()
+                try {
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    codec.configure(format, null, null, 0)
+                } catch (_: Exception) {
+                    val cleanFmt = extractor.getTrackFormat(trackIndex)
+                    codec.configure(cleanFmt, null, null, 0)
+                }
+                codec.start()
+
                 val info = MediaCodec.BufferInfo()
                 var inDone = false; var outDone = false
                 var lastSampleUs = -1L; var lastOcrUs = -1L; var lastPct = -1
@@ -225,7 +231,7 @@ object SubtitleDetector {
     private fun findOutlinedSubtitleRects(px: IntArray, w: Int, h: Int, topRatio: Float): List<FloatArray> {
         if (w < 32 || h < 32) return emptyList()
         val hRatio = 1f - topRatio
-        val rad = (w * 0.015f).toInt().coerceIn(6, 16)
+        val rad = (w * 0.020f).toInt().coerceIn(8, 22)
         val cols = 48; val rows = 24; val gridSize = rows * cols
         val gridCnt = IntArray(gridSize)
         val gridMinX = IntArray(gridSize) { w }
@@ -235,8 +241,8 @@ object SubtitleDetector {
 
         val sy1 = (h * 0.10f).toInt().coerceIn(0, h - 1)
         val sy2 = (h * 0.94f).toInt().coerceIn(sy1 + 1, h)
-        val sx1 = (w * 0.08f).toInt().coerceIn(0, w - 1)
-        val sx2 = (w * 0.92f).toInt().coerceIn(sx1 + 1, w)
+        val sx1 = (w * 0.06f).toInt().coerceIn(0, w - 1)
+        val sx2 = (w * 0.94f).toInt().coerceIn(sx1 + 1, w)
 
         var y = sy1
         while (y < sy2) {
@@ -278,8 +284,8 @@ object SubtitleDetector {
 
         val visited = BooleanArray(gridSize)
         val q = IntArray(gridSize)
-        val minHits = max(20, (55 * w) / 1080)
-        val padX = 0.064f; val padY = 0.015f
+        val minHits = max(15, (40 * w) / 1080)
+        val padX = 0.068f; val padY = 0.016f
         val raw = mutableListOf<FloatArray>()
 
         for (start in 0 until gridSize) {
@@ -296,7 +302,7 @@ object SubtitleDetector {
                 if (gridMaxY[cur] > maxY) maxY = gridMaxY[cur]
                 val cr = cur / cols; val cc = cur % cols
                 for (nr in max(0, cr - 1)..min(rows - 1, cr + 1)) {
-                    val dcMax = if (nr == cr) 5 else 1
+                    val dcMax = if (nr == cr) 6 else 1
                     for (nc in max(0, cc - dcMax)..min(cols - 1, cc + dcMax)) {
                         val nb = nr * cols + nc
                         if (!visited[nb] && gridCnt[nb] >= 2) {
@@ -310,7 +316,7 @@ object SubtitleDetector {
                 val ln = minX.toFloat() / w; val rn = maxX.toFloat() / w
                 val bh = ((maxY - minY).toFloat() / h) * hRatio
                 val bw = rn - ln
-                if (bh in 0.015f..0.13f && bw in 0.03f..0.85f) {
+                if (bh in 0.012f..0.18f && bw in 0.02f..0.92f) {
                     val l = (ln - padX).coerceIn(0f, 1f); val r = (rn + padX).coerceIn(0f, 1f)
                     val t = (topRatio + (minY.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                     val bt = (topRatio + (maxY.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
@@ -371,16 +377,27 @@ object SubtitleDetector {
             val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             if (durMs <= 0L) return@withContext emptyList()
             var tMs = 0L
+            var px = IntArray(0)
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
-                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
+                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1080, 1080)
                 else r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 val boxes = if (full != null) {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
                     val crop = if (y0 > 0) Bitmap.createBitmap(full, 0, y0, full.width, max(1, full.height - y0)).also { full.recycle() } else full
+                    val cw = crop.width; val ch = crop.height
+                    if (px.size != cw * ch) px = IntArray(cw * ch)
+                    crop.getPixels(px, 0, cw, 0, 0, cw, ch)
+                    for (i in px.indices) {
+                        val c = px[i]
+                        val lum = (((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8
+                        px[i] = (0xFF shl 24) or (lum shl 16) or (lum shl 8) or lum
+                    }
+                    val outRects = findOutlinedSubtitleRects(px, cw, ch, topRatio)
                     val text = rec.process(InputImage.fromBitmap(crop, 0)).awaitResult()
-                    val rects = extractRects(text, crop, topRatio)
-                    mergeRects(rects).filter { it[0] < 0.62f && it[2] > 0.38f }.take(MAX_BOXES).map {
+                    val mlRects = extractRects(text, crop, topRatio)
+                    val merged = mergeRects(if (outRects.isEmpty()) mlRects else (mlRects + outRects))
+                    merged.filter { it[0] < 0.62f && it[2] > 0.38f }.take(MAX_BOXES).map {
                         GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
                     }.also { crop.recycle() }
                 } else emptyList()
@@ -405,7 +422,7 @@ object SubtitleDetector {
 
     private fun extractRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.064f; val padY = 0.015f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.068f; val padY = 0.016f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
