@@ -27,8 +27,8 @@ enum class ScanSpeed { DEEP, FAST }
 
 object SubtitleDetector {
 
-    private const val PRE_ROLL_MS = 55L
-    private const val POST_ROLL_MS = 60L
+    private const val PRE_ROLL_MS = 50L
+    private const val POST_ROLL_MS = 55L
     private const val MAX_GAP_BRIDGE = 2
     private const val MAX_BOXES = 12
 
@@ -97,8 +97,8 @@ object SubtitleDetector {
         val sem = Semaphore(workers)
         val deep = scanSpeed == ScanSpeed.DEEP
         val stepUs = if (deep) 50_000L else 85_000L
-        val heartbeatUs = if (deep) 200_000L else 320_000L
-        val flipThresh = if (deep) 3 else 7
+        val heartbeatUs = if (deep) 180_000L else 300_000L
+        val flipThresh = if (deep) 2 else 6
 
         return try {
             withContext(decDisp) {
@@ -157,11 +157,11 @@ object SubtitleDetector {
                                                 val cy = px[i] and 0xFF
                                                 val py = pY[i].toInt() and 0xFF
                                                 val d = abs(cy - py)
-                                                if (d >= 22) diffCnt++
-                                                if ((cy >= 195) != (py >= 195) && d >= 24) brightFlip++
+                                                if (d >= 20) diffCnt++
+                                                if ((cy >= 195) != (py >= 195) && d >= 22) brightFlip++
                                                 i += 4
                                             }
-                                            brightFlip >= flipThresh || diffCnt > (totalPx / 4) * 0.08f
+                                            brightFlip >= flipThresh || diffCnt > (totalPx / 4) * 0.06f
                                         }
 
                                         if (needOcr) {
@@ -184,8 +184,8 @@ object SubtitleDetector {
                                                             mlRects = extractRects(text2, bmp, topRatio)
                                                         } finally { lutBmp.recycle() }
                                                     }
-                                                    val allRects = if (outlinedRects.isEmpty()) mlRects else (mlRects + outlinedRects)
-                                                    mergeRects(allRects).take(MAX_BOXES).map {
+                                                    val merged = mergeRects(if (outlinedRects.isEmpty()) mlRects else (mlRects + outlinedRects))
+                                                    merged.filter { it[0] < 0.62f && it[2] > 0.38f }.take(MAX_BOXES).map {
                                                         GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
                                                     }
                                                 } finally { bmp.recycle(); recPool.send(rec); sem.release() }
@@ -220,7 +220,7 @@ object SubtitleDetector {
     private fun findOutlinedSubtitleRects(px: IntArray, w: Int, h: Int, topRatio: Float): List<FloatArray> {
         if (w < 32 || h < 32) return emptyList()
         val hRatio = 1f - topRatio
-        val rad = (w * 0.013f).toInt().coerceIn(5, 14)
+        val rad = (w * 0.015f).toInt().coerceIn(6, 16)
         val cols = 48; val rows = 24; val gridSize = rows * cols
         val gridCnt = IntArray(gridSize)
         val gridMinX = IntArray(gridSize) { w }
@@ -230,8 +230,8 @@ object SubtitleDetector {
 
         val sy1 = (h * 0.10f).toInt().coerceIn(0, h - 1)
         val sy2 = (h * 0.94f).toInt().coerceIn(sy1 + 1, h)
-        val sx1 = (w * 0.10f).toInt().coerceIn(0, w - 1)
-        val sx2 = (w * 0.90f).toInt().coerceIn(sx1 + 1, w)
+        val sx1 = (w * 0.08f).toInt().coerceIn(0, w - 1)
+        val sx2 = (w * 0.92f).toInt().coerceIn(sx1 + 1, w)
 
         var y = sy1
         while (y < sy2) {
@@ -239,20 +239,20 @@ object SubtitleDetector {
             val rowOff = y * w
             var x = sx1
             while (x < sx2) {
-                if ((px[rowOff + x] and 0xFF) >= 215) {
+                if ((px[rowOff + x] and 0xFF) >= 210) {
                     var hasL = false; var hasR = false
                     val xl0 = max(0, x - rad); val xr1 = min(w - 1, x + rad)
-                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 45) { hasL = true; break } }
+                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 48) { hasL = true; break } }
                     if (hasL) {
-                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 45) { hasR = true; break } }
+                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 48) { hasR = true; break } }
                     }
                     var ok = hasL && hasR
                     if (!ok) {
                         var hasU = false; var hasD = false
                         val yu0 = max(0, y - rad); val yd1 = min(h - 1, y + rad)
-                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 45) { hasU = true; break } }
+                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 48) { hasU = true; break } }
                         if (hasU) {
-                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 45) { hasD = true; break } }
+                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 48) { hasD = true; break } }
                         }
                         ok = hasU && hasD
                     }
@@ -273,12 +273,12 @@ object SubtitleDetector {
 
         val visited = BooleanArray(gridSize)
         val q = IntArray(gridSize)
-        val minHits = max(25, (70 * w) / 1080)
-        val padX = 0.034f; val padY = 0.011f
-        val out = mutableListOf<FloatArray>()
+        val minHits = max(22, (60 * w) / 1080)
+        val padX = 0.048f; val padY = 0.014f
+        val raw = mutableListOf<FloatArray>()
 
         for (start in 0 until gridSize) {
-            if (visited[start] || gridCnt[start] < 3) continue
+            if (visited[start] || gridCnt[start] < 2) continue
             var qHead = 0; var qTail = 0
             q[qTail++] = start; visited[start] = true
             var hits = 0; var minX = w; var maxX = -1; var minY = h; var maxY = -1
@@ -291,7 +291,7 @@ object SubtitleDetector {
                 if (gridMaxY[cur] > maxY) maxY = gridMaxY[cur]
                 val cr = cur / cols; val cc = cur % cols
                 for (nr in max(0, cr - 1)..min(rows - 1, cr + 1)) {
-                    val dcMax = if (nr == cr) 2 else 1
+                    val dcMax = if (nr == cr) 4 else 1
                     for (nc in max(0, cc - dcMax)..min(cols - 1, cc + dcMax)) {
                         val nb = nr * cols + nc
                         if (!visited[nb] && gridCnt[nb] >= 2) {
@@ -305,15 +305,15 @@ object SubtitleDetector {
                 val ln = minX.toFloat() / w; val rn = maxX.toFloat() / w
                 val bh = ((maxY - minY).toFloat() / h) * hRatio
                 val bw = rn - ln
-                if (ln < 0.58f && rn > 0.42f && bh in 0.015f..0.13f && bw in 0.03f..0.85f) {
+                if (bh in 0.015f..0.13f && bw in 0.03f..0.85f) {
                     val l = (ln - padX).coerceIn(0f, 1f); val r = (rn + padX).coerceIn(0f, 1f)
                     val t = (topRatio + (minY.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                     val bt = (topRatio + (maxY.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
-                    if (r > l && bt > t) out.add(floatArrayOf(l, t, r, bt))
+                    if (r > l && bt > t) raw.add(floatArrayOf(l, t, r, bt))
                 }
             }
         }
-        return out
+        return mergeRects(raw).filter { it[0] < 0.62f && it[2] > 0.38f }
     }
 
     private fun fillCleanGray(
@@ -375,7 +375,7 @@ object SubtitleDetector {
                     val crop = if (y0 > 0) Bitmap.createBitmap(full, 0, y0, full.width, max(1, full.height - y0)).also { full.recycle() } else full
                     val text = rec.process(InputImage.fromBitmap(crop, 0)).awaitResult()
                     val rects = extractRects(text, crop, topRatio)
-                    mergeRects(rects).take(MAX_BOXES).map {
+                    mergeRects(rects).filter { it[0] < 0.62f && it[2] > 0.38f }.take(MAX_BOXES).map {
                         GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
                     }.also { crop.recycle() }
                 } else emptyList()
@@ -400,7 +400,7 @@ object SubtitleDetector {
 
     private fun extractRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.034f; val padY = 0.011f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.048f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -427,7 +427,7 @@ object SubtitleDetector {
             var merged = false
             for (prev in result) {
                 val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                if ((min(prev[3], curr[3]) - max(prev[1], curr[1])) / minH > 0.65f && (curr[0] - prev[2]) in -0.05f..0.04f) {
+                if ((min(prev[3], curr[3]) - max(prev[1], curr[1])) / minH > 0.60f && (curr[0] - prev[2]) in -0.06f..0.06f) {
                     prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1]); prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                     merged = true; break
                 }
@@ -447,15 +447,25 @@ object SubtitleDetector {
                 if (end < smoothed.size && smoothed[end].isNotEmpty() && end > i + 1) for (k in (i + 1) until end) smoothed[k] = smoothed[i]
             }
         }
-        val half = stepMs / 2L
-        return rawFrames.mapIndexedNotNull { idx, (timeMs, _) ->
+        val out = mutableListOf<TimedBoxes>()
+        var prevEnd = 0L
+        for (idx in rawFrames.indices) {
             val boxes = smoothed[idx]
-            if (boxes.isEmpty()) null else {
-                val sPad = if (idx == 0 || smoothed[idx - 1].isEmpty()) PRE_ROLL_MS else half
-                val ePad = if (idx >= smoothed.size - 3) 350L else if (smoothed[idx + 1].isEmpty()) POST_ROLL_MS else (stepMs + half)
-                TimedBoxes(max(0L, timeMs - sPad), timeMs + ePad, boxes)
+            if (boxes.isEmpty()) continue
+            val timeMs = rawFrames[idx].first
+            val prevEmpty = (idx == 0) || smoothed[idx - 1].isEmpty()
+            val nextEmpty = (idx == smoothed.lastIndex) || smoothed[idx + 1].isEmpty()
+            var s = if (prevEmpty) max(0L, timeMs - PRE_ROLL_MS) else (rawFrames[idx - 1].first + timeMs) / 2L
+            if (s < prevEnd) s = prevEnd
+            val e = if (idx >= smoothed.lastIndex - 1) timeMs + 300L
+            else if (nextEmpty) timeMs + POST_ROLL_MS
+            else (timeMs + rawFrames[idx + 1].first) / 2L
+            if (e > s) {
+                out.add(TimedBoxes(s, e, boxes))
+                prevEnd = e
             }
         }
+        return out
     }
 
     private fun readDurationUs(ctx: Context, uri: Uri): Long {
