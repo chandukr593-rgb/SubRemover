@@ -93,7 +93,7 @@ class SubtitleRemovalEffect(
                 val arr = boxArrs[i]
                 arr[0] = b.left; arr[1] = b.bottom; arr[2] = b.right; arr[3] = b.top
             }
-            val padY = 15f / inputHeight.coerceAtLeast(1)
+            val padY = 12f / inputHeight.coerceAtLeast(1)
             bandYArr[0] = (minY - padY).coerceIn(0f, 1f)
             bandYArr[1] = (maxY + padY).coerceIn(0f, 1f)
 
@@ -158,14 +158,14 @@ class SubtitleRemovalEffect(
             varying vec2 vTexSamplingCoord;
 
             float evalBoxMask(vec2 uv, vec4 box) {
-                vec2 pad = 14.0 / uTexSize;
+                vec2 pad = 10.0 / uTexSize;
                 if (uv.x < box.x - pad.x || uv.x > box.z + pad.x || uv.y < box.y - pad.y || uv.y > box.w + pad.y) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                float r = clamp(min(halfSize.y * 0.85, halfSize.x * 0.40), 8.0, 34.0);
+                float r = clamp(min(halfSize.y, halfSize.x) * 0.30, 4.0, 12.0);
                 vec2 inner = max(halfSize - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(0.0, 13.0, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 9.5, dist), 0.0, 1.0);
             }
 
             vec3 interp4(vec3 c1, vec3 c2, vec3 c3, vec3 c4, float rx) {
@@ -182,7 +182,7 @@ class SubtitleRemovalEffect(
                 float ry = clamp((uv.y - box.y) / bh, 0.0, 1.0);
                 float x1 = box.x + bw * 0.12; float x2 = box.x + bw * 0.37;
                 float x3 = box.x + bw * 0.63; float x4 = box.x + bw * 0.88;
-                float yTop = box.w + px.y * 7.0; float yBot = box.y - px.y * 7.0;
+                float yTop = box.w + px.y * 8.0; float yBot = box.y - px.y * 8.0;
 
                 vec3 topCol = interp4(
                     texture2D(uTexSampler, clamp(vec2(x1, yTop), 0.0, 1.0)).rgb,
@@ -197,7 +197,10 @@ class SubtitleRemovalEffect(
                     texture2D(uTexSampler, clamp(vec2(x4, yBot), 0.0, 1.0)).rgb, rx
                 );
 
-                // Fixed anchors on left/right (never uv.y = zero horizontal streaks)
+                float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
+                float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
+                botCol = mix(botCol, topCol, smoothstep(0.15, 0.04, lBot) * smoothstep(0.24, 0.42, lTop) * 0.90);
+
                 float sy1 = box.y + bh * 0.25; float sy2 = box.y + bh * 0.75;
                 vec3 leftCol = mix(
                     texture2D(uTexSampler, clamp(vec2(box.x - px.x * 8.0, sy1), 0.0, 1.0)).rgb,
@@ -207,10 +210,6 @@ class SubtitleRemovalEffect(
                     texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, sy1), 0.0, 1.0)).rgb,
                     texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, sy2), 0.0, 1.0)).rgb, ry
                 );
-
-                float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
-                float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
-                botCol = mix(botCol, topCol, smoothstep(0.15, 0.04, lBot) * smoothstep(0.24, 0.42, lTop) * 0.90);
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
@@ -224,23 +223,23 @@ class SubtitleRemovalEffect(
             vec3 tapClean(vec2 p, vec3 bgAvg, float bgL) {
                 vec3 c = texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb;
                 float l = dot(c, vec3(0.299, 0.587, 0.114));
-                float darkOut = smoothstep(0.04, 0.15, bgL - l);
-                float brightOut = smoothstep(0.06, 0.18, l - bgL);
-                return mix(c, bgAvg, clamp(max(darkOut * 0.95, brightOut * 0.92), 0.0, 0.95));
+                float darkOut = smoothstep(0.03, 0.12, bgL - l);
+                float brightOut = smoothstep(0.05, 0.15, l - bgL);
+                return mix(c, bgAvg, clamp(max(darkOut * 0.97, brightOut * 0.96), 0.0, 0.97));
             }
 
             vec3 sampleSoftBlur(vec2 uv, vec3 bgAvg) {
                 vec2 px = 1.0 / uTexSize;
                 float bgL = dot(bgAvg, vec3(0.299, 0.587, 0.114));
                 vec3 s = vec3(0.0);
-                s += tapClean(uv + px * vec2(  8.5,   3.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( -3.5,   8.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( -8.5,  -3.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2(  3.5,  -8.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( 18.0,  11.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2(-11.5,  18.0), bgAvg, bgL);
-                s += tapClean(uv + px * vec2(-18.0, -11.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( 11.5, -18.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(  9.5,   4.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( -4.0,   9.5), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( -9.5,  -4.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(  4.0,  -9.5), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( 19.0,  12.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(-12.0,  19.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(-19.0, -12.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( 12.0, -19.0), bgAvg, bgL);
                 return s * 0.125;
             }
 
@@ -263,7 +262,7 @@ class SubtitleRemovalEffect(
                     if (best > 0.001) {
                         vec3 seamlessCol = sampleSeamlessFill(uv, box);
                         vec3 blurCol = sampleSoftBlur(uv, seamlessCol);
-                        vec3 replaced = (uSeamless == 1) ? mix(blurCol, seamlessCol, 0.72) : blurCol;
+                        vec3 replaced = (uSeamless == 1) ? mix(blurCol, seamlessCol, 0.78) : blurCol;
                         outCol = mix(outCol, replaced, best);
                     }
                 }
