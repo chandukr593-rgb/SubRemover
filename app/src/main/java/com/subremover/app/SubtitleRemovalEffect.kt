@@ -93,7 +93,7 @@ class SubtitleRemovalEffect(
                 val arr = boxArrs[i]
                 arr[0] = b.left; arr[1] = b.bottom; arr[2] = b.right; arr[3] = b.top
             }
-            val padY = 15f / inputHeight.coerceAtLeast(1)
+            val padY = 21f / inputHeight.coerceAtLeast(1)
             bandYArr[0] = (minY - padY).coerceIn(0f, 1f)
             bandYArr[1] = (maxY + padY).coerceIn(0f, 1f)
 
@@ -160,41 +160,49 @@ class SubtitleRemovalEffect(
             varying vec2 vTexSamplingCoord;
 
             float evalBoxMask(vec2 uv, vec4 box) {
-                vec2 pad = 14.0 / uTexSize;
+                vec2 pad = 20.0 / uTexSize;
                 if (uv.x < box.x - pad.x || uv.x > box.z + pad.x || uv.y < box.y - pad.y || uv.y > box.w + pad.y) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                float r = clamp(min(halfSize.y * 0.85, halfSize.x * 0.35), 8.0, 34.0);
+                float r = clamp(min(halfSize.y * 0.90, halfSize.x * 0.45), 10.0, 40.0);
                 vec2 inner = max(halfSize - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(0.0, 13.5, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 18.0, dist), 0.0, 1.0);
             }
 
             vec3 sampleCleanBg(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
-                vec3 topCol = texture2D(uTexSampler, clamp(vec2(uv.x, box.w + px.y * 10.0), 0.0, 1.0)).rgb;
-                vec3 botCol = texture2D(uTexSampler, clamp(vec2(uv.x, box.y - px.y * 10.0), 0.0, 1.0)).rgb;
-                vec3 leftCol = texture2D(uTexSampler, clamp(vec2(box.x - px.x * 10.0, uv.y), 0.0, 1.0)).rgb;
-                vec3 rightCol = texture2D(uTexSampler, clamp(vec2(box.z + px.x * 10.0, uv.y), 0.0, 1.0)).rgb;
+                float bw = max(box.z - box.x, 0.001);
+                float bh = max(box.w - box.y, 0.001);
+                float x1 = box.x + bw * 0.25; float x2 = box.x + bw * 0.50; float x3 = box.x + bw * 0.75;
+                float yTop = box.w + px.y * 8.0; float yBot = box.y - px.y * 8.0;
+                vec3 t1 = texture2D(uTexSampler, clamp(vec2(x1, yTop), 0.0, 1.0)).rgb;
+                vec3 t2 = texture2D(uTexSampler, clamp(vec2(x2, yTop), 0.0, 1.0)).rgb;
+                vec3 t3 = texture2D(uTexSampler, clamp(vec2(x3, yTop), 0.0, 1.0)).rgb;
+                vec3 b1 = texture2D(uTexSampler, clamp(vec2(x1, yBot), 0.0, 1.0)).rgb;
+                vec3 b2 = texture2D(uTexSampler, clamp(vec2(x2, yBot), 0.0, 1.0)).rgb;
+                vec3 b3 = texture2D(uTexSampler, clamp(vec2(x3, yBot), 0.0, 1.0)).rgb;
+                float rx = clamp((uv.x - box.x) / bw, 0.0, 1.0);
+                vec3 topCol = (rx < 0.5) ? mix(t1, t2, smoothstep(0.0, 0.5, rx)) : mix(t2, t3, smoothstep(0.5, 1.0, rx));
+                vec3 botCol = (rx < 0.5) ? mix(b1, b2, smoothstep(0.0, 0.5, rx)) : mix(b2, b3, smoothstep(0.5, 1.0, rx));
+                vec3 leftCol = texture2D(uTexSampler, clamp(vec2(box.x - px.x * 8.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
+                vec3 rightCol = texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
 
                 float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
                 float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
                 float lSide = dot((leftCol + rightCol) * 0.5, vec3(0.299, 0.587, 0.114));
                 botCol = mix(botCol, mix(topCol, (leftCol + rightCol) * 0.5, 0.4), smoothstep(0.08, 0.24, min(lTop, lSide) - lBot));
 
-                float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
-                float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
-                float wL = 1.0 / (dxL * dxL + 36.0); float wR = 1.0 / (dxR * dxR + 36.0);
-                float wB = 1.0 / (dyB * dyB + 36.0); float wT = 1.0 / (dyT * dyT + 36.0);
-                return (leftCol * wL + rightCol * wR + botCol * wB + topCol * wT) / (wL + wR + wB + wT);
+                float ry = clamp((uv.y - box.y) / bh, 0.0, 1.0);
+                return mix(mix(botCol, topCol, ry), mix(leftCol, rightCol, rx), 0.30);
             }
 
             vec3 tapClean(vec2 p, vec3 bgAvg, float bgL) {
                 vec3 c = texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb;
                 float l = dot(c, vec3(0.299, 0.587, 0.114));
-                float darkOut = smoothstep(0.05, 0.20, bgL - l);
-                float brightOut = smoothstep(0.10, 0.26, l - bgL);
-                return mix(c, bgAvg, clamp(max(darkOut * 0.94, brightOut * 0.80), 0.0, 0.94));
+                float darkOut = smoothstep(0.03, 0.14, bgL - l);
+                float brightOut = smoothstep(0.06, 0.18, l - bgL);
+                return mix(c, bgAvg, clamp(max(darkOut * 0.96, brightOut * 0.92), 0.0, 0.96));
             }
 
             vec3 sampleFrostedBlur(vec2 uv, vec3 bgAvg) {
@@ -205,11 +213,15 @@ class SubtitleRemovalEffect(
                 s += tapClean(uv + px * vec2( -3.0,   7.5), bgAvg, bgL);
                 s += tapClean(uv + px * vec2( -7.5,  -3.0), bgAvg, bgL);
                 s += tapClean(uv + px * vec2(  3.0,  -7.5), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( 17.0,  11.0), bgAvg, bgL);
-                s += tapClean(uv + px * vec2(-11.0,  17.0), bgAvg, bgL);
-                s += tapClean(uv + px * vec2(-17.0, -11.0), bgAvg, bgL);
-                s += tapClean(uv + px * vec2( 11.0, -17.0), bgAvg, bgL);
-                return s * 0.125;
+                s += tapClean(uv + px * vec2( 13.0,  11.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(-11.0,  13.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(-13.0, -11.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( 11.0, -13.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( 23.0,   9.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2( -9.0,  23.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(-23.0,  -9.0), bgAvg, bgL);
+                s += tapClean(uv + px * vec2(  9.0, -23.0), bgAvg, bgL);
+                return s / 12.0;
             }
 
             void main() {
@@ -231,7 +243,7 @@ class SubtitleRemovalEffect(
                     if (best > 0.001) {
                         vec3 bgAvg = sampleCleanBg(uv, box);
                         vec3 frosted = sampleFrostedBlur(uv, bgAvg);
-                        vec3 replaced = (uSeamless == 1) ? mix(frosted, bgAvg, 0.25) : frosted;
+                        vec3 replaced = (uSeamless == 1) ? mix(frosted, bgAvg, 0.30) : frosted;
                         outCol = mix(outCol, replaced, best);
                     }
                 }
