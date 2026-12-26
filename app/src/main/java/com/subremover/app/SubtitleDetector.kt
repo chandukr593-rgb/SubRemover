@@ -98,7 +98,7 @@ object SubtitleDetector {
         val deep = scanSpeed == ScanSpeed.DEEP
         val stepUs = if (deep) 75_000L else 100_000L
         val heartbeatUs = if (deep) 260_000L else 360_000L
-        val flipThresh = if (deep) 6 else 10
+        val flipThresh = if (deep) 5 else 9
 
         return try {
             withContext(decDisp) {
@@ -132,7 +132,7 @@ object SubtitleDetector {
                                     val uw = if (rot == 90 || rot == 270) rh else rw
                                     val uh = if (rot == 90 || rot == 270) rw else rh
                                     val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-                                    val step = if (uw > 800) 2 else 1
+                                    val step = if (uw > 1200) 2 else 1
                                     val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
                                     val totalPx = outW * outH
                                     if (px.size != totalPx) px = IntArray(totalPx)
@@ -176,7 +176,7 @@ object SubtitleDetector {
                                                 try {
                                                     val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
                                                     var boxes = extractBoxes(text, bmp, topRatio)
-                                                    if (boxes.isEmpty() && text.textBlocks.isEmpty() && brightCount >= 24) {
+                                                    if (boxes.isEmpty() && text.textBlocks.isEmpty() && brightCount >= 20) {
                                                         val lutBmp = toLutBitmap(bmp)
                                                         try {
                                                             val text2 = rec.process(InputImage.fromBitmap(lutBmp, 0)).awaitResult()
@@ -272,9 +272,9 @@ object SubtitleDetector {
                 val boxH = ((cMaxY - cMinY).toFloat() / h) * hRatio
                 if (lNorm < 0.58f && rNorm > 0.42f && boxH in 0.012f..0.11f && cHits > bestScore) {
                     bestScore = cHits
-                    val l = (lNorm - 0.052f).coerceIn(0f, 1f); val r = (rNorm + 0.052f).coerceIn(0f, 1f)
-                    val t = (topRatio + (cMinY.toFloat() / h) * hRatio - 0.022f).coerceIn(0f, 1f)
-                    val bt = (topRatio + (cMaxY.toFloat() / h) * hRatio + 0.022f).coerceIn(0f, 1f)
+                    val l = (lNorm - 0.034f).coerceIn(0f, 1f); val r = (rNorm + 0.034f).coerceIn(0f, 1f)
+                    val t = (topRatio + (cMinY.toFloat() / h) * hRatio - 0.011f).coerceIn(0f, 1f)
+                    val bt = (topRatio + (cMaxY.toFloat() / h) * hRatio + 0.011f).coerceIn(0f, 1f)
                     bestBox = GlBox(l, (1f - bt).coerceIn(0f, 1f), r, (1f - t).coerceIn(0f, 1f))
                 }
             }
@@ -310,7 +310,7 @@ object SubtitleDetector {
             var tMs = 0L
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
-                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 960, 960)
+                val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) r.getScaledFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 1280)
                 else r.getFrameAtTime(tMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 val boxes = if (full != null) {
                     val y0 = (full.height * topRatio).toInt().coerceIn(0, full.height - 1)
@@ -339,7 +339,7 @@ object SubtitleDetector {
 
     private fun extractBoxes(text: Text, bmp: Bitmap, topRatio: Float): List<GlBox> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.052f; val padY = 0.022f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.034f; val padY = 0.011f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
