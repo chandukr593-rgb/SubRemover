@@ -123,14 +123,12 @@ class SubtitleRemovalEffect(
             activeBoxes.clear()
             if (timeline.isEmpty()) return
             if (hintIdx >= timeline.size || timeMs < timeline[hintIdx].startMs) hintIdx = 0
-            while (hintIdx < timeline.size && timeline[hintIdx].endMs < timeMs) hintIdx++
-            var idx = hintIdx
-            while (idx < timeline.size) {
-                val e = timeline[idx]; if (e.startMs > timeMs) break
-                if (timeMs in e.startMs..e.endMs) {
-                    for (b in e.boxes) if (activeBoxes.size < 12 && !activeBoxes.contains(b)) activeBoxes.add(b)
+            while (hintIdx < timeline.size && timeline[hintIdx].endMs <= timeMs) hintIdx++
+            if (hintIdx < timeline.size) {
+                val e = timeline[hintIdx]
+                if (timeMs >= e.startMs && timeMs < e.endMs) {
+                    for (b in e.boxes) if (activeBoxes.size < 12) activeBoxes.add(b)
                 }
-                idx++
             }
         }
 
@@ -175,7 +173,7 @@ class SubtitleRemovalEffect(
                 float bw = max(box.z - box.x, 0.001);
                 float bh = max(box.w - box.y, 0.001);
                 float x1 = box.x + bw * 0.25; float x2 = box.x + bw * 0.50; float x3 = box.x + bw * 0.75;
-                float yTop = box.w + px.y * 8.0; float yBot = box.y - px.y * 8.0;
+                float yTop = box.w + px.y * 10.0; float yBot = box.y - px.y * 10.0;
                 vec3 t1 = texture2D(uTexSampler, clamp(vec2(x1, yTop), 0.0, 1.0)).rgb;
                 vec3 t2 = texture2D(uTexSampler, clamp(vec2(x2, yTop), 0.0, 1.0)).rgb;
                 vec3 t3 = texture2D(uTexSampler, clamp(vec2(x3, yTop), 0.0, 1.0)).rgb;
@@ -185,33 +183,32 @@ class SubtitleRemovalEffect(
                 float rx = clamp((uv.x - box.x) / bw, 0.0, 1.0);
                 vec3 topCol = (rx < 0.5) ? mix(t1, t2, smoothstep(0.0, 0.5, rx)) : mix(t2, t3, smoothstep(0.5, 1.0, rx));
                 vec3 botCol = (rx < 0.5) ? mix(b1, b2, smoothstep(0.0, 0.5, rx)) : mix(b2, b3, smoothstep(0.5, 1.0, rx));
-                vec3 leftCol = texture2D(uTexSampler, clamp(vec2(box.x - px.x * 8.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
-                vec3 rightCol = texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
+                vec3 leftCol = texture2D(uTexSampler, clamp(vec2(box.x - px.x * 10.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
+                vec3 rightCol = texture2D(uTexSampler, clamp(vec2(box.z + px.x * 10.0, box.y + bh * 0.5), 0.0, 1.0)).rgb;
 
-                float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
+                // Natural average; only lift deep jet-black edge pixels (<0.14) so dark wheels/shadows never turn the blur black,
+                // and NEVER copy the brightest neighboring white object over colored backgrounds!
+                vec3 natAvg = (topCol + leftCol + rightCol) / 3.0;
+                float lNat = dot(natAvg, vec3(0.299, 0.587, 0.114));
                 float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
                 float lLeft = dot(leftCol, vec3(0.299, 0.587, 0.114));
                 float lRight = dot(rightCol, vec3(0.299, 0.587, 0.114));
-                vec3 refCol = topCol; float refL = lTop;
-                if (lLeft > refL) { refL = lLeft; refCol = leftCol; }
-                if (lRight > refL) { refL = lRight; refCol = rightCol; }
-                if (refL > 0.28) {
-                    topCol = mix(topCol, refCol, smoothstep(0.18, 0.38, refL - lTop) * 0.85);
-                    botCol = mix(botCol, refCol, smoothstep(0.14, 0.32, refL - lBot) * 0.92);
-                    leftCol = mix(leftCol, refCol, smoothstep(0.20, 0.42, refL - lLeft) * 0.82);
-                    rightCol = mix(rightCol, refCol, smoothstep(0.20, 0.42, refL - lRight) * 0.82);
+                if (lNat > 0.24) {
+                    botCol = mix(botCol, natAvg, smoothstep(0.18, 0.06, lBot) * 0.90);
+                    leftCol = mix(leftCol, natAvg, smoothstep(0.15, 0.05, lLeft) * 0.75);
+                    rightCol = mix(rightCol, natAvg, smoothstep(0.15, 0.05, lRight) * 0.75);
                 }
 
                 float ry = clamp((uv.y - box.y) / bh, 0.0, 1.0);
-                return mix(mix(botCol, topCol, ry), mix(leftCol, rightCol, rx), 0.30);
+                return mix(mix(botCol, topCol, ry), mix(leftCol, rightCol, rx), 0.35);
             }
 
             vec3 tapClean(vec2 p, vec3 bgAvg, float bgL) {
                 vec3 c = texture2D(uTexSampler, clamp(p, 0.0, 1.0)).rgb;
                 float l = dot(c, vec3(0.299, 0.587, 0.114));
-                float darkOut = smoothstep(0.03, 0.14, bgL - l);
-                float brightOut = smoothstep(0.06, 0.18, l - bgL);
-                return mix(c, bgAvg, clamp(max(darkOut * 0.96, brightOut * 0.92), 0.0, 0.96));
+                float darkOut = smoothstep(0.04, 0.16, bgL - l);
+                float brightOut = smoothstep(0.08, 0.22, l - bgL);
+                return mix(c, bgAvg, clamp(max(darkOut * 0.95, brightOut * 0.90), 0.0, 0.95));
             }
 
             vec3 sampleFrostedBlur(vec2 uv, vec3 bgAvg) {
@@ -252,7 +249,7 @@ class SubtitleRemovalEffect(
                     if (best > 0.001) {
                         vec3 bgAvg = sampleCleanBg(uv, box);
                         vec3 frosted = sampleFrostedBlur(uv, bgAvg);
-                        vec3 replaced = (uSeamless == 1) ? mix(frosted, bgAvg, 0.30) : frosted;
+                        vec3 replaced = (uSeamless == 1) ? mix(frosted, bgAvg, 0.08) : frosted;
                         outCol = mix(outCol, replaced, best);
                     }
                 }
