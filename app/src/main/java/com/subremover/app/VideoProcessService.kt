@@ -192,7 +192,7 @@ class VideoProcessService : Service() {
 
     private fun updateNotifThrottled(text: String, progress: Int) {
         val now = System.currentTimeMillis()
-        if (progress != lastNotifPct && (now - lastNotifMs >= 500L || progress == 0 || progress == 100)) {
+        if (progress != lastNotifPct && (now - lastNotifMs >= 1000L || progress == 0 || progress == 100)) {
             lastNotifMs = now; lastNotifPct = progress
             getSystemService(NotificationManager::class.java).notify(ID_PROG, buildProgNotif(text, progress))
         }
@@ -220,8 +220,11 @@ class VideoProcessService : Service() {
     @androidx.annotation.OptIn(UnstableApi::class)
     private suspend fun exportHighQuality(ctx: Context, inputUri: Uri, outFile: File, timeline: List<TimedBoxes>, seamless: Boolean, channel: String, totalSec: Float, onProgress: (Int) -> Unit) = withContext(Dispatchers.Main) {
         val (bitrate, _) = withContext(Dispatchers.IO) { readMeta(ctx, inputUri) }
-        val encFactory = DefaultEncoderFactory.Builder(ctx).setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate((bitrate * 1.2f).toInt().coerceIn(4_000_000, 18_000_000)).build()).setEnableFallback(true).build()
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri)).setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless, channel, totalSec)))).build()
+        val encFactory = DefaultEncoderFactory.Builder(ctx)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate((bitrate * 1.15f).toInt().coerceIn(3_500_000, 16_000_000)).build())
+            .setEnableFallback(true).build()
+        val item = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+            .setEffects(Effects(emptyList(), listOf(SubtitleRemovalEffect(timeline, seamless, channel, totalSec)))).build()
         suspendCancellableCoroutine<Unit> { cont ->
             var poll: Job? = null
             val transformer = Transformer.Builder(ctx).setEncoderFactory(encFactory).addListener(object : Transformer.Listener {
@@ -230,7 +233,9 @@ class VideoProcessService : Service() {
             }).build()
             transformer.start(item, outFile.absolutePath)
             val ph = ProgressHolder()
-            poll = CoroutineScope(Dispatchers.Main).launch { while (isActive) { if (transformer.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(ph.progress); delay(250L) } }
+            poll = CoroutineScope(Dispatchers.Main).launch {
+                while (isActive) { if (transformer.getProgress(ph) == Transformer.PROGRESS_STATE_AVAILABLE) onProgress(ph.progress); delay(400L) }
+            }
             cont.invokeOnCancellation { poll?.cancel(); transformer.cancel() }
         }
     }
