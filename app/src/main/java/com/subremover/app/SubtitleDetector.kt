@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.media.*
 import android.net.Uri
 import android.os.Build
+import android.os.Process
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.*
@@ -14,7 +15,7 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Semaphore
-import java.util.Collections
+import java.util.concurrent.Executors
 import kotlin.coroutines.*
 import kotlin.math.*
 
@@ -48,109 +49,206 @@ object SubtitleDetector {
     suspend fun detectSubtitles(
         context: Context, videoUri: Uri, language: SubtitleLanguage, scanArea: ScanArea,
         scanSpeed: ScanSpeed = ScanSpeed.DEEP, onProgress: (Int) -> Unit
-    ): List<TimedBoxes> = withContext(Dispatchers.Default) {
+    ): List<TimedBoxes> {
         val topRatio = if (scanArea == ScanArea.BOTTOM_HALF) 0.50f else 0.0f
-        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 75L else 95L
+        val stepMs = if (scanSpeed == ScanSpeed.DEEP) 75L else 100L
         val fastFrames = runCatching { scanWithMediaCodec(context, videoUri, language, topRatio, scanSpeed, onProgress) }.getOrNull()
         val rawFrames = if (!fastFrames.isNullOrEmpty()) fastFrames.toMutableList()
         else scanFallbackRetriever(context, videoUri, language, topRatio, stepMs, onProgress).toMutableList()
-        if (rawFrames.isEmpty()) return@withContext emptyList()
+        if (rawFrames.isEmpty()) return emptyList()
         rawFrames.sortBy { it.first }
         val baseMs = rawFrames.first().first
-        buildSmoothedTimeline(rawFrames.map { max(0L, it.first - baseMs) to it.second }, stepMs)
+        return buildSmoothedTimeline(rawFrames.map { max(0L, it.first - baseMs) to it.second }, stepMs)
     }
 
     private suspend fun scanWithMediaCodec(
         context: Context, uri: Uri, lang: SubtitleLanguage, topRatio: Float, scanSpeed: ScanSpeed, onProgress: (Int) -> Unit
     ): List<Pair<Long, List<GlBox>>> {
+        val decExec = Executors.newSingleThreadExecutor { r ->
+            Thread({ runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }; r.run() }, "SubDec")
+        }
+        val decDisp = decExec.asCoroutineDispatcher()
+        val ocrExec = Executors.newFixedThreadPool(3) { r ->
+            Thread({ runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }; r.run() }, "SubOCR")
+        }
+        val ocrDisp = ocrExec.asCoroutineDispatcher()
+
         val extractor = MediaExtractor(); extractor.setDataSource(context, uri, null)
         var trackIndex = -1; var format: MediaFormat? = null
         for (i in 0 until extractor.trackCount) {
             val f = extractor.getTrackFormat(i)
             if (f.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true) { trackIndex = i; format = f; break }
         }
-        if (trackIndex < 0 || format == null) { extractor.release(); return emptyList() }
+        if (trackIndex < 0 || format == null) {
+            extractor.release(); runCatching { decDisp.close(); ocrDisp.close() }
+            return emptyList()
+        }
         extractor.selectTrack(trackIndex)
         val mime = format.getString(MediaFormat.KEY_MIME)!!
         val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else readDurationUs(context, uri)
         val rot = readRotation(context, uri, format)
         runCatching { format.setInteger(MediaFormat.KEY_PRIORITY, 0) }
-        val codec = MediaCodec.createDecoderByType(mime)
+        runCatching { format.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt()) }
 
-        val workers = 4
+        val codec = MediaCodec.createDecoderByType(mime)
+        val workers = 3
         val recognizers = List(workers) { makeRecognizer(lang) }
         val recPool = Channel<TextRecognizer>(workers).apply { recognizers.forEach { trySend(it) } }
         val sem = Semaphore(workers)
-        val rawFrames = Collections.synchronizedList(mutableListOf<Pair<Long, List<GlBox>>>())
         val deep = scanSpeed == ScanSpeed.DEEP
-        val stepUs = if (deep) 75_000L else 95_000L
+        val stepUs = if (deep) 75_000L else 100_000L
+        val heartbeatUs = if (deep) 260_000L else 360_000L
+        val flipThresh = if (deep) 6 else 10
 
-        try {
-            codec.configure(format, null, null, 0); codec.start()
-            val info = MediaCodec.BufferInfo()
-            var inDone = false; var outDone = false; var lastSampleUs = -1L; var lastOcrUs = -1L
-            var prevSig: IntArray? = null; var lastBoxes: List<GlBox> = emptyList()
+        return try {
+            withContext(decDisp) {
+                codec.configure(format, null, null, 0); codec.start()
+                val info = MediaCodec.BufferInfo()
+                var inDone = false; var outDone = false
+                var lastSampleUs = -1L; var lastOcrUs = -1L; var lastPct = -1
+                var rowBuf = ByteArray(0); var px = IntArray(0); var prevY: ByteArray? = null
+                var lastDef: Deferred<List<GlBox>>? = null
+                val frames = mutableListOf<Pair<Long, Deferred<List<GlBox>>>>()
 
-            coroutineScope {
-                val jobs = mutableListOf<Job>()
-                while (!outDone) {
-                    ensureActive()
-                    if (!inDone) {
-                        val inIdx = codec.dequeueInputBuffer(1_000L)
-                        if (inIdx >= 0) {
-                            val size = extractor.readSampleData(codec.getInputBuffer(inIdx)!!, 0)
-                            if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
-                            else { codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0); extractor.advance() }
+                coroutineScope {
+                    while (!outDone) {
+                        ensureActive()
+                        if (!inDone) {
+                            val inIdx = codec.dequeueInputBuffer(0L)
+                            if (inIdx >= 0) {
+                                val size = extractor.readSampleData(codec.getInputBuffer(inIdx)!!, 0)
+                                if (size < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM); inDone = true }
+                                else { codec.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0); extractor.advance() }
+                            }
+                        }
+                        val outIdx = codec.dequeueOutputBuffer(info, 500L)
+                        if (outIdx >= 0) {
+                            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
+                            val ptsUs = info.presentationTimeUs
+                            if (info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= stepUs)) {
+                                val img = codec.getOutputImage(outIdx)
+                                if (img != null) {
+                                    val rw = img.width; val rh = img.height
+                                    val uw = if (rot == 90 || rot == 270) rh else rw
+                                    val uh = if (rot == 90 || rot == 270) rw else rh
+                                    val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
+                                    val step = if (uw > 800) 2 else 1
+                                    val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
+                                    val totalPx = outW * outH
+                                    if (px.size != totalPx) px = IntArray(totalPx)
+                                    if (rot == 0 && img.planes[0].pixelStride == 1 && rowBuf.size < rw) rowBuf = ByteArray(rw)
+
+                                    val brightCount = fillCleanGray(img, rot, y0, step, outW, outH, rowBuf, px)
+                                    codec.releaseOutputBuffer(outIdx, false)
+
+                                    if (brightCount < 8) {
+                                        prevY = null
+                                        val emptyDef = CompletableDeferred(emptyList<GlBox>())
+                                        lastDef = emptyDef
+                                        frames.add((ptsUs / 1000L) to emptyDef)
+                                    } else {
+                                        val pY = prevY
+                                        val needOcr = if (pY == null || pY.size != totalPx || (ptsUs - lastOcrUs) >= heartbeatUs) {
+                                            true
+                                        } else {
+                                            var diffCnt = 0; var brightFlip = 0
+                                            var i = 0
+                                            while (i < totalPx) {
+                                                val cy = px[i] and 0xFF
+                                                val py = pY[i].toInt() and 0xFF
+                                                val d = abs(cy - py)
+                                                if (d >= 22) diffCnt++
+                                                if ((cy >= 195) != (py >= 195) && d >= 24) brightFlip++
+                                                i += 4
+                                            }
+                                            brightFlip >= flipThresh || diffCnt > (totalPx / 4) * 0.08f
+                                        }
+
+                                        if (needOcr) {
+                                            val saveY = if (pY != null && pY.size == totalPx) pY else ByteArray(totalPx).also { prevY = it }
+                                            var i = 0
+                                            while (i < totalPx) { saveY[i] = (px[i] and 0xFF).toByte(); i += 4 }
+
+                                            val bmp = Bitmap.createBitmap(px, outW, outH, Bitmap.Config.ARGB_8888)
+                                            sem.acquire()
+                                            val def = async(ocrDisp) {
+                                                val rec = recPool.receive()
+                                                try {
+                                                    val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                                                    var boxes = extractBoxes(text, bmp, topRatio)
+                                                    if (boxes.isEmpty() && text.textBlocks.isEmpty() && brightCount >= 24) {
+                                                        val lutBmp = toLutBitmap(bmp)
+                                                        try {
+                                                            val text2 = rec.process(InputImage.fromBitmap(lutBmp, 0)).awaitResult()
+                                                            boxes = extractBoxes(text2, bmp, topRatio)
+                                                        } finally { lutBmp.recycle() }
+                                                    }
+                                                    if (boxes.none { (1f - it.bottom) > 0.80f }) {
+                                                        val backup = findTightBottomClusters(bmp, topRatio)
+                                                        if (backup != null) boxes = boxes + backup
+                                                    }
+                                                    boxes
+                                                } finally { bmp.recycle(); recPool.send(rec); sem.release() }
+                                            }
+                                            lastDef = def
+                                            lastOcrUs = ptsUs
+                                            frames.add((ptsUs / 1000L) to def)
+                                        } else {
+                                            frames.add((ptsUs / 1000L) to (lastDef ?: CompletableDeferred(emptyList())))
+                                        }
+                                    }
+                                    lastSampleUs = ptsUs
+                                    if (durUs > 0L) {
+                                        val pct = ((ptsUs * 100L) / durUs).toInt().coerceIn(0, 100)
+                                        if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+                                    }
+                                } else codec.releaseOutputBuffer(outIdx, false)
+                            } else codec.releaseOutputBuffer(outIdx, false)
                         }
                     }
-                    val outIdx = codec.dequeueOutputBuffer(info, 1_000L)
-                    if (outIdx >= 0) {
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true
-                        val ptsUs = info.presentationTimeUs
-                        if (info.size > 0 && (lastSampleUs < 0L || ptsUs - lastSampleUs >= stepUs)) {
-                            val img = codec.getOutputImage(outIdx)
-                            if (img != null) {
-                                val needOcr = if (deep) true else {
-                                    val sig = computeBottomYSig(img, rot, topRatio)
-                                    val chg = prevSig == null || (ptsUs - lastOcrUs) >= 220_000L || sigChanged(sig, prevSig!!)
-                                    if (chg) prevSig = sig; chg
-                                }
-                                if (needOcr) {
-                                    val bmp = cropCleanGray(img, rot, topRatio)
-                                    codec.releaseOutputBuffer(outIdx, false)
-                                    sem.acquire()
-                                    jobs.add(launch(Dispatchers.Default) {
-                                        val rec = recPool.receive()
-                                        try {
-                                            val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                            var boxes = extractBoxes(text, bmp, topRatio)
-                                            if (boxes.isEmpty()) {
-                                                val lutBmp = toLutBitmap(bmp)
-                                                try {
-                                                    val text2 = rec.process(InputImage.fromBitmap(lutBmp, 0)).awaitResult()
-                                                    boxes = extractBoxes(text2, bmp, topRatio)
-                                                } finally { lutBmp.recycle() }
-                                            }
-                                            if (boxes.none { (1f - it.bottom) > 0.80f }) {
-                                                val backup = findTightBottomClusters(bmp, topRatio)
-                                                if (backup != null) boxes = boxes + backup
-                                            }
-                                            if (!deep) lastBoxes = boxes
-                                            rawFrames.add((ptsUs / 1000L) to boxes)
-                                        } finally { bmp.recycle(); recPool.send(rec); sem.release() }
-                                    })
-                                    lastOcrUs = ptsUs
-                                } else { codec.releaseOutputBuffer(outIdx, false); rawFrames.add((ptsUs / 1000L) to lastBoxes) }
-                                lastSampleUs = ptsUs
-                                if (durUs > 0L) onProgress(((ptsUs * 100L) / durUs).toInt().coerceIn(0, 100))
-                            } else codec.releaseOutputBuffer(outIdx, false)
-                        } else codec.releaseOutputBuffer(outIdx, false)
+                    frames.map { it.first to it.second.await() }
+                }
+            }
+        } finally {
+            runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release()
+            recognizers.forEach { runCatching { it.close() } }
+            runCatching { decDisp.close() }; runCatching { ocrDisp.close() }
+            runCatching { decExec.shutdownNow(); ocrExec.shutdownNow() }
+        }
+    }
+
+    private fun fillCleanGray(
+        img: Image, rot: Int, y0: Int, step: Int, outW: Int, outH: Int, rowBuf: ByteArray, px: IntArray
+    ): Int {
+        val rw = img.width; val rh = img.height
+        val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
+        var bright = 0
+        if (rot == 0 && ps == 1) {
+            for (oy in 0 until outH) {
+                val start = (y0 + oy * step) * rs
+                if (start + rw <= lim) {
+                    buf.position(start); buf.get(rowBuf, 0, rw); val off = oy * outW
+                    for (ox in 0 until outW) {
+                        val yv = rowBuf[ox * step].toInt() and 0xFF
+                        if (yv >= 195) bright++
+                        px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
                     }
                 }
-                jobs.joinAll()
             }
-        } finally { runCatching { codec.stop() }; runCatching { codec.release() }; extractor.release(); recognizers.forEach { runCatching { it.close() } } }
-        return rawFrames
+        } else {
+            for (oy in 0 until outH) {
+                val uy = y0 + oy * step; val off = oy * outW
+                for (ox in 0 until outW) {
+                    val ux = ox * step; val rx: Int; val ry: Int
+                    when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; else -> { rx = rw - 1 - uy; ry = ux } }
+                    val pos = ry * rs + rx * ps
+                    val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
+                    if (yv >= 195) bright++
+                    px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
+                }
+            }
+        }
+        return bright
     }
 
     private fun toLutBitmap(src: Bitmap): Bitmap {
@@ -201,69 +299,14 @@ object SubtitleDetector {
         return bestBox
     }
 
-    private fun cropCleanGray(img: Image, rot: Int, topRatio: Float): Bitmap {
-        val rw = img.width; val rh = img.height
-        val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
-        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1)
-        val step = if (uw > 800) 2 else 1
-        val outW = max(1, uw / step); val outH = max(1, (uh - y0) / step)
-        val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
-        val px = IntArray(outW * outH)
-        if (rot == 0 && ps == 1) {
-            val rowBuf = ByteArray(rw)
-            for (oy in 0 until outH) {
-                val start = (y0 + oy * step) * rs
-                if (start + rw <= lim) {
-                    buf.position(start); buf.get(rowBuf, 0, rw); val off = oy * outW
-                    for (ox in 0 until outW) { val yv = rowBuf[ox * step].toInt() and 0xFF; px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv }
-                }
-            }
-        } else {
-            for (oy in 0 until outH) {
-                val uy = y0 + oy * step; val off = oy * outW
-                for (ox in 0 until outW) {
-                    val ux = ox * step; val rx: Int; val ry: Int
-                    when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; else -> { rx = rw - 1 - uy; ry = ux } }
-                    val pos = ry * rs + rx * ps; val yv = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
-                    px[off + ox] = (0xFF shl 24) or (yv shl 16) or (yv shl 8) or yv
-                }
-            }
-        }
-        return Bitmap.createBitmap(px, outW, outH, Bitmap.Config.ARGB_8888)
-    }
-
-    private fun computeBottomYSig(img: Image, rot: Int, topRatio: Float): IntArray {
-        val rw = img.width; val rh = img.height
-        val uw = if (rot == 90 || rot == 270) rh else rw; val uh = if (rot == 90 || rot == 270) rw else rh
-        val y0 = (uh * topRatio).toInt().coerceIn(0, uh - 1); val roiH = max(1, uh - y0)
-        val p = img.planes[0]; val buf = p.buffer; val rs = p.rowStride; val ps = p.pixelStride; val lim = buf.limit()
-        val sig = IntArray(240); var idx = 0
-        for (gy in 0 until 12) {
-            val uy = y0 + ((gy + 0.5f) * roiH / 12f).toInt().coerceIn(0, roiH - 1)
-            for (gx in 0 until 20) {
-                val ux = ((gx + 0.5f) * uw / 20f).toInt().coerceIn(0, uw - 1)
-                val rx: Int; val ry: Int
-                when (rot) { 90 -> { rx = uy; ry = rh - 1 - ux }; 180 -> { rx = rw - 1 - ux; ry = rh - 1 - uy }; 270 -> { rx = rw - 1 - uy; ry = ux }; else -> { rx = ux; ry = uy } }
-                val pos = ry * rs + rx * ps; sig[idx++] = if (pos in 0 until lim) (buf.get(pos).toInt() and 0xFF) else 0
-            }
-        }
-        return sig
-    }
-
-    private fun sigChanged(a: IntArray, b: IntArray): Boolean {
-        var sum = 0; var changed = 0
-        for (i in a.indices) { val d = abs(a[i] - b[i]); sum += d; if (d >= 22) changed++ }
-        return changed >= 2 || (sum / a.size) >= 7
-    }
-
     private suspend fun scanFallbackRetriever(
         context: Context, uri: Uri, lang: SubtitleLanguage, topRatio: Float, stepMs: Long, onProgress: (Int) -> Unit
-    ): List<Pair<Long, List<GlBox>>> {
+    ): List<Pair<Long, List<GlBox>>> = withContext(Dispatchers.Default) {
         val r = MediaMetadataRetriever(); val rec = makeRecognizer(lang); val rawFrames = mutableListOf<Pair<Long, List<GlBox>>>()
         try {
             r.setDataSource(context, uri)
             val durMs = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (durMs <= 0L) return emptyList()
+            if (durMs <= 0L) return@withContext emptyList()
             var tMs = 0L
             while (tMs <= durMs) {
                 coroutineContext.ensureActive()
@@ -278,7 +321,7 @@ object SubtitleDetector {
                 rawFrames.add(tMs to boxes); onProgress(((tMs * 100L) / durMs).toInt().coerceIn(0, 100)); tMs += stepMs
             }
         } finally { runCatching { r.release() }; runCatching { rec.close() } }
-        return rawFrames
+        rawFrames
     }
 
     private fun hasCleanContrast(bmp: Bitmap, b: Rect): Boolean {
