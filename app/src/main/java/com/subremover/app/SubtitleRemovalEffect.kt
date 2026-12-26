@@ -177,7 +177,9 @@ class SubtitleRemovalEffect(
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
                 vec2 px = 1.0 / uTexSize;
                 float bw = max(box.z - box.x, 0.001);
+                float bh = max(box.w - box.y, 0.001);
                 float rx = clamp((uv.x - box.x) / bw, 0.0, 1.0);
+                float ry = clamp((uv.y - box.y) / bh, 0.0, 1.0);
                 float x1 = box.x + bw * 0.12; float x2 = box.x + bw * 0.37;
                 float x3 = box.x + bw * 0.63; float x4 = box.x + bw * 0.88;
                 float yTop = box.w + px.y * 7.0; float yBot = box.y - px.y * 7.0;
@@ -195,18 +197,20 @@ class SubtitleRemovalEffect(
                     texture2D(uTexSampler, clamp(vec2(x4, yBot), 0.0, 1.0)).rgb, rx
                 );
 
+                // Fixed anchors on left/right (never uv.y = zero horizontal streaks)
+                float sy1 = box.y + bh * 0.25; float sy2 = box.y + bh * 0.75;
+                vec3 leftCol = mix(
+                    texture2D(uTexSampler, clamp(vec2(box.x - px.x * 8.0, sy1), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.x - px.x * 8.0, sy2), 0.0, 1.0)).rgb, ry
+                );
+                vec3 rightCol = mix(
+                    texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, sy1), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.z + px.x * 8.0, sy2), 0.0, 1.0)).rgb, ry
+                );
+
                 float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
                 float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
                 botCol = mix(botCol, topCol, smoothstep(0.15, 0.04, lBot) * smoothstep(0.24, 0.42, lTop) * 0.90);
-
-                vec3 leftCol = (
-                    texture2D(uTexSampler, clamp(vec2(box.x - px.x * 7.0, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(box.x - px.x * 7.0, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
-                ) * 0.5;
-                vec3 rightCol = (
-                    texture2D(uTexSampler, clamp(vec2(box.z + px.x * 7.0, uv.y - px.y * 6.0), 0.0, 1.0)).rgb +
-                    texture2D(uTexSampler, clamp(vec2(box.z + px.x * 7.0, uv.y + px.y * 6.0), 0.0, 1.0)).rgb
-                ) * 0.5;
 
                 float dxL = max(uv.x - box.x, 0.0) * uTexSize.x; float dxR = max(box.z - uv.x, 0.0) * uTexSize.x;
                 float dyB = max(uv.y - box.y, 0.0) * uTexSize.y; float dyT = max(box.w - uv.y, 0.0) * uTexSize.y;
