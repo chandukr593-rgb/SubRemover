@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -47,6 +48,7 @@ fun SubRemoverScreen() {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
+    val pm = remember { context.getSystemService(PowerManager::class.java) }
     val queue by VideoProcessService.queue.collectAsState()
     val isRunning by VideoProcessService.running.collectAsState()
     val history by VideoProcessService.history.collectAsState()
@@ -64,6 +66,7 @@ fun SubRemoverScreen() {
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cancelTargetId by remember { mutableStateOf<String?>(null) }
     var cacheText by remember { mutableStateOf(VideoProcessService.getCacheSizeText(context)) }
+    var batteryOk by remember { mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -80,6 +83,7 @@ fun SubRemoverScreen() {
     }
     LaunchedEffect(queue.size, history.size, isRunning, dlState.isDownloading) {
         cacheText = VideoProcessService.getCacheSizeText(context)
+        batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
         while (isRunning || dlState.isDownloading) { delay(1000L); cacheText = VideoProcessService.getCacheSizeText(context) }
     }
 
@@ -91,6 +95,23 @@ fun SubRemoverScreen() {
             isCheckingUpdate = false
             if (res != null) updateInfo = res
             else Toast.makeText(context, "Latest version v${BuildConfig.VERSION_NAME} installed ✓", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val batteryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
+
+    fun requestUnrestrictedBattery() {
+        val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+        runCatching { batteryLauncher.launch(direct) }.onFailure {
+            runCatching {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", context.packageName, null)
+                })
+            }
         }
     }
 
@@ -282,8 +303,16 @@ fun SubRemoverScreen() {
             }
         }
 
-        TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply { data = Uri.fromParts("package", context.packageName, null) }) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("v${BuildConfig.VERSION_NAME} • Background Speed Boost (Battery)", fontSize = 12.sp)
+        TextButton(
+            onClick = { requestUnrestrictedBattery() },
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        ) {
+            Text(
+                if (batteryOk) "v${BuildConfig.VERSION_NAME} • Background Boost ON ✓"
+                else "⚡ Tap: Background Speed Boost ON karein",
+                fontSize = 12.sp,
+                color = if (batteryOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+            )
         }
     }
 }
