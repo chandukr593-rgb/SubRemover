@@ -39,6 +39,11 @@ class SubtitleRemovalEffect(
         private var hintIdx = 0
         private var watermarkTexId = 0
 
+        private val activeBoxes = ArrayList<GlBox>(12)
+        private val texSizeArr = FloatArray(2)
+        private val bandYArr = FloatArray(2)
+        private val boxArrs = Array(12) { FloatArray(4) }
+
         init {
             try {
                 glProgram = GlProgram(VERTEX_SHADER, FRAGMENT_SHADER)
@@ -88,25 +93,41 @@ class SubtitleRemovalEffect(
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
             this.inputWidth = inputWidth; this.inputHeight = inputHeight
+            texSizeArr[0] = inputWidth.toFloat(); texSizeArr[1] = inputHeight.toFloat()
             return Size(inputWidth, inputHeight)
         }
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
-            val activeBoxes = findBoxesForTime(presentationTimeUs / 1000L)
+            fillBoxesForTime(presentationTimeUs / 1000L)
+            val count = activeBoxes.size.coerceAtMost(12)
+            var minY = 1f; var maxY = 0f
+            for (i in 0 until count) {
+                val b = activeBoxes[i]
+                if (b.bottom < minY) minY = b.bottom
+                if (b.top > maxY) maxY = b.top
+                val arr = boxArrs[i]
+                arr[0] = b.left; arr[1] = b.bottom; arr[2] = b.right; arr[3] = b.top
+            }
+            val padY = 12f / inputHeight.coerceAtLeast(1)
+            bandYArr[0] = (minY - padY).coerceIn(0f, 1f)
+            bandYArr[1] = (maxY + padY).coerceIn(0f, 1f)
+
+            val timeSec = presentationTimeUs / 1_000_000.0f
+            val startSec = if (totalDurationSec > 4f) 3f else 0f
+            val wmActive = watermarkTexId != 0 && timeSec >= startSec
+
             try {
                 glProgram.use()
                 glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
                 glProgram.setSamplerTexIdUniform("uWmSampler", if (watermarkTexId != 0) watermarkTexId else inputTexId, 1)
-                glProgram.setIntUniform("uHasWm", if (watermarkTexId != 0) 1 else 0)
-                glProgram.setFloatUniform("uTimeSec", presentationTimeUs / 1_000_000.0f)
+                glProgram.setIntUniform("uHasWm", if (wmActive) 1 else 0)
+                glProgram.setFloatUniform("uTimeSec", timeSec)
                 glProgram.setFloatUniform("uTotalSec", totalDurationSec.coerceAtLeast(1f))
-                glProgram.setFloatsUniform("uTexSize", floatArrayOf(inputWidth.toFloat(), inputHeight.toFloat()))
+                glProgram.setFloatsUniform("uTexSize", texSizeArr)
+                glProgram.setFloatsUniform("uBandY", bandYArr)
                 glProgram.setIntUniform("uSeamless", if (seamlessMode) 1 else 0)
-                glProgram.setIntUniform("uBoxCount", activeBoxes.size.coerceAtMost(12))
-                for (i in 0 until 12) {
-                    val b = activeBoxes.getOrNull(i)
-                    glProgram.setFloatsUniform("uBox$i", if (b != null) floatArrayOf(b.left, b.bottom, b.right, b.top) else floatArrayOf(0f, 0f, 0f, 0f))
-                }
+                glProgram.setIntUniform("uBoxCount", count)
+                for (i in 0 until count) glProgram.setFloatsUniform("uBox$i", boxArrs[i])
                 glProgram.setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
                 glProgram.bindAttributesAndUniforms()
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -115,15 +136,17 @@ class SubtitleRemovalEffect(
             }
         }
 
-        private fun findBoxesForTime(timeMs: Long): List<GlBox> {
-            if (timeline.isEmpty()) return emptyList()
+        private fun fillBoxesForTime(timeMs: Long) {
+            activeBoxes.clear()
+            if (timeline.isEmpty()) return
             if (hintIdx >= timeline.size || timeMs < timeline[hintIdx].startMs) hintIdx = 0
             while (hintIdx < timeline.size && timeline[hintIdx].endMs <= timeMs) hintIdx++
             if (hintIdx < timeline.size) {
                 val entry = timeline[hintIdx]
-                if (timeMs >= entry.startMs && timeMs < entry.endMs) return entry.boxes.take(12)
+                if (timeMs >= entry.startMs && timeMs < entry.endMs) {
+                    for (b in entry.boxes) if (activeBoxes.size < 12) activeBoxes.add(b)
+                }
             }
-            return emptyList()
         }
 
         override fun release() {
@@ -150,6 +173,7 @@ class SubtitleRemovalEffect(
             uniform float uTimeSec;
             uniform float uTotalSec;
             uniform vec2 uTexSize;
+            uniform vec2 uBandY;
             uniform int uSeamless;
             uniform int uBoxCount;
             uniform vec4 uBox0; uniform vec4 uBox1; uniform vec4 uBox2; uniform vec4 uBox3;
@@ -182,10 +206,8 @@ class SubtitleRemovalEffect(
                 return s;
             }
 
-            vec3 interp4(vec3 c1, vec3 c2, vec3 c3, vec3 c4, float rx) {
-                if (rx < 0.37) return mix(c1, c2, smoothstep(0.12, 0.37, rx));
-                if (rx < 0.63) return mix(c2, c3, smoothstep(0.37, 0.63, rx));
-                return mix(c3, c4, smoothstep(0.63, 0.88, rx));
+            vec3 interp3(vec3 c1, vec3 c2, vec3 c3, float rx) {
+                return (rx < 0.5) ? mix(c1, c2, smoothstep(0.18, 0.50, rx)) : mix(c2, c3, smoothstep(0.50, 0.82, rx));
             }
 
             vec3 sampleSeamlessFill(vec2 uv, vec4 box) {
@@ -199,17 +221,15 @@ class SubtitleRemovalEffect(
                 float lX = max(0.0, box.x - px.x * 8.0);
                 float rX = min(1.0, box.z + px.x * 8.0);
 
-                vec3 tA = interp4(
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.12, tY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.37, tY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.63, tY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.88, tY), 0.0, 1.0)).rgb, rx
+                vec3 tA = interp3(
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.18, tY), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.50, tY), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.82, tY), 0.0, 1.0)).rgb, rx
                 );
-                vec3 bA = interp4(
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.12, bY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.37, bY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.63, bY), 0.0, 1.0)).rgb,
-                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.88, bY), 0.0, 1.0)).rgb, rx
+                vec3 bA = interp3(
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.18, bY), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.50, bY), 0.0, 1.0)).rgb,
+                    texture2D(uTexSampler, clamp(vec2(box.x + bw * 0.82, bY), 0.0, 1.0)).rgb, rx
                 );
                 vec3 lA = mix(
                     texture2D(uTexSampler, clamp(vec2(lX, box.y + bh * 0.25), 0.0, 1.0)).rgb,
@@ -233,22 +253,24 @@ class SubtitleRemovalEffect(
                 vec2 uv = vTexSamplingCoord;
                 vec4 orig = texture2D(uTexSampler, uv);
                 vec3 outCol = orig.rgb;
-                vec4 box = vec4(0.0); float best = 0.0; float m;
-                if (uBoxCount > 0)  { m = evalBoxMask(uv, uBox0);  if (m > best) { best = m; box = uBox0;  } }
-                if (uBoxCount > 1)  { m = evalBoxMask(uv, uBox1);  if (m > best) { best = m; box = uBox1;  } }
-                if (uBoxCount > 2)  { m = evalBoxMask(uv, uBox2);  if (m > best) { best = m; box = uBox2;  } }
-                if (uBoxCount > 3)  { m = evalBoxMask(uv, uBox3);  if (m > best) { best = m; box = uBox3;  } }
-                if (uBoxCount > 4)  { m = evalBoxMask(uv, uBox4);  if (m > best) { best = m; box = uBox4;  } }
-                if (uBoxCount > 5)  { m = evalBoxMask(uv, uBox5);  if (m > best) { best = m; box = uBox5;  } }
-                if (uBoxCount > 6)  { m = evalBoxMask(uv, uBox6);  if (m > best) { best = m; box = uBox6;  } }
-                if (uBoxCount > 7)  { m = evalBoxMask(uv, uBox7);  if (m > best) { best = m; box = uBox7;  } }
-                if (uBoxCount > 8)  { m = evalBoxMask(uv, uBox8);  if (m > best) { best = m; box = uBox8;  } }
-                if (uBoxCount > 9)  { m = evalBoxMask(uv, uBox9);  if (m > best) { best = m; box = uBox9;  } }
-                if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > best) { best = m; box = uBox10; } }
-                if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
-                if (best > 0.001) outCol = mix(outCol, (uSeamless == 1) ? sampleSeamlessFill(uv, box) : sampleSoftBlur(uv), best);
-                float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
-                if (uHasWm == 1 && uTimeSec >= startSec) {
+                if (uBoxCount > 0 && uv.y >= uBandY.x && uv.y <= uBandY.y) {
+                    vec4 box = vec4(0.0); float best = 0.0; float m;
+                    if (uBoxCount > 0)  { m = evalBoxMask(uv, uBox0);  if (m > best) { best = m; box = uBox0;  } }
+                    if (uBoxCount > 1)  { m = evalBoxMask(uv, uBox1);  if (m > best) { best = m; box = uBox1;  } }
+                    if (uBoxCount > 2)  { m = evalBoxMask(uv, uBox2);  if (m > best) { best = m; box = uBox2;  } }
+                    if (uBoxCount > 3)  { m = evalBoxMask(uv, uBox3);  if (m > best) { best = m; box = uBox3;  } }
+                    if (uBoxCount > 4)  { m = evalBoxMask(uv, uBox4);  if (m > best) { best = m; box = uBox4;  } }
+                    if (uBoxCount > 5)  { m = evalBoxMask(uv, uBox5);  if (m > best) { best = m; box = uBox5;  } }
+                    if (uBoxCount > 6)  { m = evalBoxMask(uv, uBox6);  if (m > best) { best = m; box = uBox6;  } }
+                    if (uBoxCount > 7)  { m = evalBoxMask(uv, uBox7);  if (m > best) { best = m; box = uBox7;  } }
+                    if (uBoxCount > 8)  { m = evalBoxMask(uv, uBox8);  if (m > best) { best = m; box = uBox8;  } }
+                    if (uBoxCount > 9)  { m = evalBoxMask(uv, uBox9);  if (m > best) { best = m; box = uBox9;  } }
+                    if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > best) { best = m; box = uBox10; } }
+                    if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
+                    if (best > 0.001) outCol = mix(outCol, (uSeamless == 1) ? sampleSeamlessFill(uv, box) : sampleSoftBlur(uv), best);
+                }
+                if (uHasWm == 1) {
+                    float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
                     float p = clamp((uTimeSec - startSec) / max(uTotalSec - startSec, 0.5), 0.0, 1.0);
                     float wmW = 0.34;
                     float wmH = wmW * ((uTexSize.x / max(uTexSize.y, 1.0)) / 8.0);
