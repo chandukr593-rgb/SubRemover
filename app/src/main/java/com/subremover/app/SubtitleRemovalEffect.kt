@@ -190,8 +190,17 @@ class SubtitleRemovalEffect(
 
                 float lTop = dot(topCol, vec3(0.299, 0.587, 0.114));
                 float lBot = dot(botCol, vec3(0.299, 0.587, 0.114));
-                float lSide = dot((leftCol + rightCol) * 0.5, vec3(0.299, 0.587, 0.114));
-                botCol = mix(botCol, mix(topCol, (leftCol + rightCol) * 0.5, 0.4), smoothstep(0.08, 0.24, min(lTop, lSide) - lBot));
+                float lLeft = dot(leftCol, vec3(0.299, 0.587, 0.114));
+                float lRight = dot(rightCol, vec3(0.299, 0.587, 0.114));
+                vec3 refCol = topCol; float refL = lTop;
+                if (lLeft > refL) { refL = lLeft; refCol = leftCol; }
+                if (lRight > refL) { refL = lRight; refCol = rightCol; }
+                if (refL > 0.28) {
+                    topCol = mix(topCol, refCol, smoothstep(0.18, 0.38, refL - lTop) * 0.85);
+                    botCol = mix(botCol, refCol, smoothstep(0.14, 0.32, refL - lBot) * 0.92);
+                    leftCol = mix(leftCol, refCol, smoothstep(0.20, 0.42, refL - lLeft) * 0.82);
+                    rightCol = mix(rightCol, refCol, smoothstep(0.20, 0.42, refL - lRight) * 0.82);
+                }
 
                 float ry = clamp((uv.y - box.y) / bh, 0.0, 1.0);
                 return mix(mix(botCol, topCol, ry), mix(leftCol, rightCol, rx), 0.30);
