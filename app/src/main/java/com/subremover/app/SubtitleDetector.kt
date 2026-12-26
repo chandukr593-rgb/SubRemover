@@ -274,7 +274,7 @@ object SubtitleDetector {
         val visited = BooleanArray(gridSize)
         val q = IntArray(gridSize)
         val minHits = max(22, (60 * w) / 1080)
-        val padX = 0.048f; val padY = 0.014f
+        val padX = 0.062f; val padY = 0.017f
         val raw = mutableListOf<FloatArray>()
 
         for (start in 0 until gridSize) {
@@ -400,7 +400,7 @@ object SubtitleDetector {
 
     private fun extractRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.048f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.062f; val padY = 0.017f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
