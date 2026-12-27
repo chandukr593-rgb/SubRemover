@@ -68,7 +68,16 @@ object AppUpdater {
             conn.disconnect()
             val json = JSONObject(body)
             val tag = json.optString("tag_name", "")
-            val remoteCode = tag.substringAfterLast(".").toIntOrNull() ?: return@withContext null
+            val clean = tag.removePrefix("v").trim()
+            val parts = clean.split(".")
+            val remoteCode = when (parts.size) {
+                2 -> {
+                    val maj = parts[0].toIntOrNull() ?: return@withContext null
+                    val min = parts[1].toIntOrNull() ?: return@withContext null
+                    maj * 10000 + min
+                }
+                else -> clean.substringAfterLast(".").toIntOrNull() ?: return@withContext null
+            }
             if (remoteCode <= BuildConfig.VERSION_CODE) return@withContext null
             val assets = json.optJSONArray("assets") ?: return@withContext null
             var apkUrl = ""
@@ -76,7 +85,7 @@ object AppUpdater {
                 val a = assets.getJSONObject(i)
                 if (a.optString("name", "").endsWith(".apk", ignoreCase = true)) { apkUrl = a.optString("browser_download_url", ""); break }
             }
-            if (apkUrl.isBlank()) null else UpdateInfo(remoteCode, tag.removePrefix("v"), apkUrl)
+            if (apkUrl.isBlank()) null else UpdateInfo(remoteCode, clean, apkUrl)
         } catch (_: Exception) { null }
     }
 
