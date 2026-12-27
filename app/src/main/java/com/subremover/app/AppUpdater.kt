@@ -14,7 +14,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class UpdateInfo(val versionCode: Int, val versionName: String, val apkUrl: String)
-data class UpdateDownloadState(val isDownloading: Boolean = false, val progress: Int = 0, val error: String? = null)
+data class UpdateDownloadState(
+    val isDownloading: Boolean = false,
+    val progress: Int = 0,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val error: String? = null
+)
 
 object AppUpdater {
 
@@ -91,6 +97,8 @@ object AppUpdater {
 
     suspend fun downloadAndInstall(ctx: Context, ver: Int, apkUrl: String, onProgress: (Int) -> Unit): String? = withContext(Dispatchers.IO) {
         if (isApkReady(ctx, ver)) {
+            val sz = finalFile(ctx, ver).length()
+            _downloadState.value = UpdateDownloadState(false, 100, sz, sz, null)
             onProgress(100)
             return@withContext withContext(Dispatchers.Main) { installSavedApk(ctx, ver) }
         }
@@ -136,6 +144,8 @@ object AppUpdater {
 
             var downloaded = existing
             var lastPct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else 0
+            var lastUiBytes = downloaded
+            _downloadState.value = UpdateDownloadState(true, lastPct, downloaded, totalBytes, null)
             onProgress(lastPct)
 
             BufferedInputStream(c.inputStream, 65536).use { inp ->
@@ -144,9 +154,12 @@ object AppUpdater {
                     while (true) {
                         val read = inp.read(buf); if (read <= 0) break
                         out.write(buf, 0, read); downloaded += read
-                        if (totalBytes > 0L) {
-                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
-                            if (pct != lastPct) { lastPct = pct; onProgress(pct) }
+                        val pct = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99) else lastPct
+                        if (pct != lastPct || (downloaded - lastUiBytes) >= 200_000L) {
+                            lastPct = pct
+                            lastUiBytes = downloaded
+                            _downloadState.value = UpdateDownloadState(true, pct, downloaded, totalBytes, null)
+                            onProgress(pct)
                         }
                     }
                 }
@@ -154,10 +167,13 @@ object AppUpdater {
             c.disconnect()
             if (ff.exists()) ff.delete()
             if (!pf.renameTo(ff)) pf.copyTo(ff, overwrite = true)
+            _downloadState.value = UpdateDownloadState(false, 100, downloaded, if (totalBytes > 0L) totalBytes else downloaded, null)
             onProgress(100)
             withContext(Dispatchers.Main) { installSavedApk(ctx, ver) }
         } catch (e: Exception) {
-            e.localizedMessage ?: "Download ruk gaya, wapas kholte hi resume hoga."
+            val msg = e.localizedMessage ?: "Download ruk gaya, dubara try karein."
+            _downloadState.value = _downloadState.value.copy(isDownloading = false, error = msg)
+            msg
         }
     }
 }
