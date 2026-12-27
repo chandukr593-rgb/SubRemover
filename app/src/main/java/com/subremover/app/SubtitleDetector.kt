@@ -496,22 +496,29 @@ object SubtitleDetector {
 
     private fun mergeRects(rects: List<FloatArray>): List<FloatArray> {
         if (rects.size <= 1) return rects
-        val result = mutableListOf<FloatArray>()
-        for (curr in rects.sortedWith(compareBy({ it[1] }, { it[0] }))) {
-            var merged = false
-            for (prev in result) {
-                val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
-                val maxH = max(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
-                val unionH = max(prev[3], curr[3]) - min(prev[1], curr[1])
-                if (vOv / maxH > 0.50f && unionH <= 0.11f && (curr[0] - prev[2]) in -0.06f..0.12f) {
-                    prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
-                    prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
-                    merged = true; break
+        val list = rects.sortedWith(compareBy({ it[1] }, { it[0] })).map { it.copyOf() }.toMutableList()
+        var changed = true
+        while (changed) {
+            changed = false
+            val next = mutableListOf<FloatArray>()
+            for (curr in list) {
+                var merged = false
+                for (prev in next) {
+                    val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
+                    val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
+                    val unionH = max(prev[3], curr[3]) - min(prev[1], curr[1])
+                    val hClose = max(prev[0], curr[0]) <= min(prev[2], curr[2]) + 0.12f
+                    if (vOv / minH > 0.45f && unionH <= 0.11f && hClose) {
+                        prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
+                        prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
+                        merged = true; changed = true; break
+                    }
                 }
+                if (!merged) next.add(curr)
             }
-            if (!merged) result.add(curr.copyOf())
+            list.clear(); list.addAll(next)
         }
-        return result
+        return list
     }
 
     private fun buildSmoothedTimeline(rawFrames: List<Pair<Long, List<GlBox>>>): List<TimedBoxes> {
@@ -525,7 +532,7 @@ object SubtitleDetector {
             }
         }
         val expanded = MutableList(smoothed.size) { idx ->
-            smoothed[idx].map { base ->
+            val rawExpanded = smoothed[idx].map { base ->
                 var l = base.left; var b = base.bottom; var r = base.right; var t = base.top
                 val bh = (t - b).coerceAtLeast(0.001f); val bw = (r - l).coerceAtLeast(0.001f)
                 for (j in max(0, idx - 2)..min(smoothed.size - 1, idx + 2)) {
@@ -538,7 +545,10 @@ object SubtitleDetector {
                         }
                     }
                 }
-                GlBox(l, b, r, t)
+                floatArrayOf(l, (1f - t).coerceIn(0f, 1f), r, (1f - b).coerceIn(0f, 1f))
+            }
+            mergeRects(rawExpanded).take(MAX_BOXES).map {
+                GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f))
             }
         }
         val out = mutableListOf<TimedBoxes>()
