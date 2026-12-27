@@ -66,7 +66,6 @@ fun SubRemoverScreen() {
     var cacheText by remember { mutableStateOf(VideoProcessService.getCacheSizeText(context)) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var isUpdating by remember { mutableStateOf(false) }
     var updatePct by remember { mutableIntStateOf(0) }
@@ -74,14 +73,12 @@ fun SubRemoverScreen() {
 
     LaunchedEffect(Unit) {
         VideoProcessService.loadHistory(context)
-        val res = AppUpdater.checkForUpdate()
-        updateInfo = res
-        if (res != null) showUpdateDialog = true
+        updateInfo = AppUpdater.checkForUpdate()
     }
     LaunchedEffect(isRunning, isUpdating, queue.size, history.size) {
         while (isActive) {
             cacheText = withContext(Dispatchers.IO) { VideoProcessService.getCacheSizeText(context) }
-            delay(if (isRunning || isUpdating) 400L else 1500L)
+            delay(if (isRunning) 400L else 1500L)
         }
     }
 
@@ -92,8 +89,7 @@ fun SubRemoverScreen() {
             val res = AppUpdater.checkForUpdate()
             isCheckingUpdate = false
             updateInfo = res
-            if (res != null) showUpdateDialog = true
-            else Toast.makeText(context, "Latest version v${BuildConfig.VERSION_NAME} installed ✓", Toast.LENGTH_SHORT).show()
+            if (res == null) Toast.makeText(context, "Latest version v${BuildConfig.VERSION_NAME} installed ✓", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -101,18 +97,18 @@ fun SubRemoverScreen() {
     fun openPicker() { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { openPicker() }
 
-    if (showUpdateDialog && updateInfo != null) {
+    if (updateInfo != null) {
         val info = updateInfo!!
         val ready = AppUpdater.isApkReady(context, info.versionCode)
         AlertDialog(
-            onDismissRequest = { if (!isUpdating) showUpdateDialog = false },
-            title = { Text("New Update Available (v${info.versionName})") },
+            onDismissRequest = {},
+            title = { Text("Update Zaroori Hai (v${info.versionName})") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (ready) "Update download ho chuka hai! Install Now par tap karein." else "Naya update aa gaya hai! 1 click me download aur install karein.")
+                    Text(if (ready) "Update download ho chuka hai! App chalane ke liye Install Now par tap karein." else "Naya update aa gaya hai! App chalane ke liye pehle update karna zaroori hai.")
                     if (isUpdating) {
                         LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text("Downloading... $updatePct% ($cacheText)")
+                        Text("Downloading... $updatePct%")
                     }
                     if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
@@ -132,8 +128,7 @@ fun SubRemoverScreen() {
                         }
                     }
                 }) { Text(if (ready) "Install Now" else if (isUpdating) "Downloading $updatePct%" else "Update Now") }
-            },
-            dismissButton = { if (!isUpdating) TextButton(onClick = { showUpdateDialog = false }) { Text("Later") } }
+            }
         )
     }
 
@@ -184,9 +179,7 @@ fun SubRemoverScreen() {
             Surface(
                 shape = RoundedCornerShape(50),
                 color = if (updateInfo != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) {
-                    if (updateInfo != null) showUpdateDialog = true else manualCheckUpdate()
-                }
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !isCheckingUpdate) { manualCheckUpdate() }
             ) {
                 Text(
                     if (isCheckingUpdate) "🔄 Checking..." else if (updateInfo != null) "⬆️ Update Now" else "🔄 Check Update",
@@ -241,8 +234,8 @@ fun SubRemoverScreen() {
         }
 
         val activeCount = queue.count { !it.isDone }
-        Button(onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) }, enabled = activeCount < 5, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-            Text(if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)")
+        Button(onClick = { val needed = requiredPermissions(context); if (needed.isEmpty()) openPicker() else permLauncher.launch(needed) }, enabled = activeCount < 5 && updateInfo == null, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text(if (updateInfo != null) "Pehle App Update Karein" else if (activeCount == 0) "5 Videos tak Chunein (Gallery)" else "Aur Videos Add Karein (${5 - activeCount} bache)")
         }
 
         queue.forEach { item ->
