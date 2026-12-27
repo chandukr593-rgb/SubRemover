@@ -273,7 +273,17 @@ class VideoProcessService : Service() {
             val raw = ctx.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE).getString("history_json", null) ?: return
             runCatching {
                 val arr = JSONArray(raw); val list = mutableListOf<HistoryItem>()
-                for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); list.add(HistoryItem(o.getString("id"), o.optString("thumb", ""), o.getString("dur"), o.getString("status"), o.getBoolean("ok"), o.optString("time", ""))) }
+                val fmt = SimpleDateFormat("hh:mm a • d MMM", Locale.getDefault())
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val tp = o.optString("thumb", "")
+                    var t = o.optString("time", "")
+                    if (t.isBlank() && tp.isNotEmpty()) {
+                        val tf = File(tp)
+                        if (tf.exists()) t = fmt.format(Date(tf.lastModified()))
+                    }
+                    list.add(HistoryItem(o.getString("id"), tp, o.getString("dur"), o.getString("status"), o.getBoolean("ok"), t))
+                }
                 _history.value = list
             }
         }
@@ -286,12 +296,22 @@ class VideoProcessService : Service() {
 
         private fun dirSize(f: File): Long { if (!f.exists()) return 0L; if (!f.isDirectory) return f.length(); var t = 0L; f.listFiles()?.forEach { t += dirSize(it) }; return t }
 
+        private fun dirSizeAppOnly(f: File): Long {
+            if (!f.exists()) return 0L
+            if (!f.isDirectory) {
+                val n = f.name
+                if (n.startsWith("SubRemover-") && (n.endsWith(".apk") || n.endsWith(".apk.part"))) return 0L
+                return f.length()
+            }
+            var t = 0L; f.listFiles()?.forEach { t += dirSizeAppOnly(it) }; return t
+        }
+
         fun getCacheSizeText(ctx: Context): String {
             var total = 0L
             File(ctx.applicationInfo.dataDir).listFiles()?.forEach { f ->
-                if (f.name != "lib" && f.name != "oat") total += dirSize(f)
+                if (f.name != "lib" && f.name != "oat") total += dirSizeAppOnly(f)
             }
-            ctx.externalCacheDir?.let { total += dirSize(it) }
+            ctx.externalCacheDir?.let { total += dirSizeAppOnly(it) }
             val mb10 = (total * 10L) / (1000L * 1000L)
             return when {
                 mb10 > 0L -> "${mb10 / 10}.${mb10 % 10} MB"
