@@ -272,7 +272,10 @@ fun SubRemoverScreen() {
                         Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
                             if (bmp != null) Image(bitmap = bmp.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) else Text("🎬", fontSize = 18.sp)
                         }
-                        Text(h.status, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (h.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(h.status, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (h.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                            if (h.timeText.isNotEmpty()) Text(h.timeText, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.secondaryContainer,
