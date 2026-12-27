@@ -108,7 +108,7 @@ class SubtitleRemovalEffect(
                 val arr = boxArrs[i]
                 arr[0] = b.left; arr[1] = b.bottom; arr[2] = b.right; arr[3] = b.top
             }
-            val padY = 14f / inputHeight.coerceAtLeast(1)
+            val padY = 10f / inputHeight.coerceAtLeast(1)
             bandYArr[0] = (minY - padY).coerceIn(0f, 1f)
             bandYArr[1] = (maxY + padY).coerceIn(0f, 1f)
 
@@ -182,14 +182,14 @@ class SubtitleRemovalEffect(
             varying vec2 vTexSamplingCoord;
 
             float evalBoxMask(vec2 uv, vec4 box) {
-                vec2 pad = 12.0 / uTexSize;
+                vec2 pad = 8.0 / uTexSize;
                 if (uv.x < box.x - pad.x || uv.x > box.z + pad.x || uv.y < box.y - pad.y || uv.y > box.w + pad.y) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
-                float r = clamp(min(halfSize.y, halfSize.x) * 0.30, 4.0, 12.0);
+                float r = clamp(min(halfSize.y, halfSize.x) * 0.30, 4.0, 10.0);
                 vec2 inner = max(halfSize - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(0.0, 11.5, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 7.5, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
