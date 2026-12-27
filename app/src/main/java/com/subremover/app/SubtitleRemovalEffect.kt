@@ -108,7 +108,7 @@ class SubtitleRemovalEffect(
                 val arr = boxArrs[i]
                 arr[0] = b.left; arr[1] = b.bottom; arr[2] = b.right; arr[3] = b.top
             }
-            val padY = 12f / inputHeight.coerceAtLeast(1)
+            val padY = 14f / inputHeight.coerceAtLeast(1)
             bandYArr[0] = (minY - padY).coerceIn(0f, 1f)
             bandYArr[1] = (maxY + padY).coerceIn(0f, 1f)
 
@@ -182,14 +182,14 @@ class SubtitleRemovalEffect(
             varying vec2 vTexSamplingCoord;
 
             float evalBoxMask(vec2 uv, vec4 box) {
-                vec2 pad = 10.0 / uTexSize;
+                vec2 pad = 12.0 / uTexSize;
                 if (uv.x < box.x - pad.x || uv.x > box.z + pad.x || uv.y < box.y - pad.y || uv.y > box.w + pad.y) return 0.0;
                 vec2 center = vec2((box.x + box.z) * 0.5, (box.y + box.w) * 0.5);
                 vec2 halfSize = vec2((box.z - box.x) * 0.5, (box.w - box.y) * 0.5) * uTexSize;
                 float r = clamp(min(halfSize.y, halfSize.x) * 0.30, 4.0, 12.0);
                 vec2 inner = max(halfSize - vec2(r), vec2(1.0));
                 float dist = length(max(abs((uv - center) * uTexSize) - inner, 0.0)) - r;
-                return clamp(1.0 - smoothstep(0.0, 9.5, dist), 0.0, 1.0);
+                return clamp(1.0 - smoothstep(0.0, 11.5, dist), 0.0, 1.0);
             }
 
             vec3 sampleSoftBlur(vec2 uv) {
@@ -249,25 +249,29 @@ class SubtitleRemovalEffect(
                 return clamp(d + g, 0.0, 1.0);
             }
 
+            vec3 evalBoxColor(vec2 uv, vec4 box) {
+                return (uSeamless == 1) ? sampleSeamlessFill(uv, box) : sampleSoftBlur(uv);
+            }
+
             void main() {
                 vec2 uv = vTexSamplingCoord;
                 vec4 orig = texture2D(uTexSampler, uv);
                 vec3 outCol = orig.rgb;
                 if (uBoxCount > 0 && uv.y >= uBandY.x && uv.y <= uBandY.y) {
-                    vec4 box = vec4(0.0); float best = 0.0; float m;
-                    if (uBoxCount > 0)  { m = evalBoxMask(uv, uBox0);  if (m > best) { best = m; box = uBox0;  } }
-                    if (uBoxCount > 1)  { m = evalBoxMask(uv, uBox1);  if (m > best) { best = m; box = uBox1;  } }
-                    if (uBoxCount > 2)  { m = evalBoxMask(uv, uBox2);  if (m > best) { best = m; box = uBox2;  } }
-                    if (uBoxCount > 3)  { m = evalBoxMask(uv, uBox3);  if (m > best) { best = m; box = uBox3;  } }
-                    if (uBoxCount > 4)  { m = evalBoxMask(uv, uBox4);  if (m > best) { best = m; box = uBox4;  } }
-                    if (uBoxCount > 5)  { m = evalBoxMask(uv, uBox5);  if (m > best) { best = m; box = uBox5;  } }
-                    if (uBoxCount > 6)  { m = evalBoxMask(uv, uBox6);  if (m > best) { best = m; box = uBox6;  } }
-                    if (uBoxCount > 7)  { m = evalBoxMask(uv, uBox7);  if (m > best) { best = m; box = uBox7;  } }
-                    if (uBoxCount > 8)  { m = evalBoxMask(uv, uBox8);  if (m > best) { best = m; box = uBox8;  } }
-                    if (uBoxCount > 9)  { m = evalBoxMask(uv, uBox9);  if (m > best) { best = m; box = uBox9;  } }
-                    if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > best) { best = m; box = uBox10; } }
-                    if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > best) { best = m; box = uBox11; } }
-                    if (best > 0.001) outCol = mix(outCol, (uSeamless == 1) ? sampleSeamlessFill(uv, box) : sampleSoftBlur(uv), best);
+                    vec3 accCol = vec3(0.0); float accW = 0.0; float best = 0.0; float m;
+                    if (uBoxCount > 0)  { m = evalBoxMask(uv, uBox0);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox0)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 1)  { m = evalBoxMask(uv, uBox1);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox1)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 2)  { m = evalBoxMask(uv, uBox2);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox2)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 3)  { m = evalBoxMask(uv, uBox3);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox3)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 4)  { m = evalBoxMask(uv, uBox4);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox4)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 5)  { m = evalBoxMask(uv, uBox5);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox5)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 6)  { m = evalBoxMask(uv, uBox6);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox6)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 7)  { m = evalBoxMask(uv, uBox7);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox7)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 8)  { m = evalBoxMask(uv, uBox8);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox8)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 9)  { m = evalBoxMask(uv, uBox9);  if (m > 0.001) { accCol += evalBoxColor(uv, uBox9)  * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 10) { m = evalBoxMask(uv, uBox10); if (m > 0.001) { accCol += evalBoxColor(uv, uBox10) * m; accW += m; if (m > best) best = m; } }
+                    if (uBoxCount > 11) { m = evalBoxMask(uv, uBox11); if (m > 0.001) { accCol += evalBoxColor(uv, uBox11) * m; accW += m; if (m > best) best = m; } }
+                    if (best > 0.001 && accW > 0.001) outCol = mix(outCol, accCol / accW, best);
                 }
                 if (uHasWm == 1) {
                     float startSec = (uTotalSec > 4.0) ? 3.0 : 0.0;
