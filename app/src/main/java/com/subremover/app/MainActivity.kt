@@ -7,8 +7,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,8 +30,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -48,7 +49,6 @@ fun SubRemoverScreen() {
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE) }
-    val pm = remember { context.getSystemService(PowerManager::class.java) }
     val queue by VideoProcessService.queue.collectAsState()
     val isRunning by VideoProcessService.running.collectAsState()
     val history by VideoProcessService.history.collectAsState()
@@ -64,7 +64,6 @@ fun SubRemoverScreen() {
     var pendingUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cancelTargetId by remember { mutableStateOf<String?>(null) }
     var cacheText by remember { mutableStateOf(VideoProcessService.getCacheSizeText(context)) }
-    var batteryOk by remember { mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true) }
 
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -79,10 +78,11 @@ fun SubRemoverScreen() {
         updateInfo = res
         if (res != null) showUpdateDialog = true
     }
-    LaunchedEffect(queue.size, history.size, isRunning) {
-        cacheText = VideoProcessService.getCacheSizeText(context)
-        batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-        while (isRunning) { delay(1000L); cacheText = VideoProcessService.getCacheSizeText(context) }
+    LaunchedEffect(isRunning, isUpdating, queue.size, history.size) {
+        while (isActive) {
+            cacheText = withContext(Dispatchers.IO) { VideoProcessService.getCacheSizeText(context) }
+            delay(if (isRunning || isUpdating) 400L else 1500L)
+        }
     }
 
     fun manualCheckUpdate() {
@@ -94,23 +94,6 @@ fun SubRemoverScreen() {
             updateInfo = res
             if (res != null) showUpdateDialog = true
             else Toast.makeText(context, "Latest version v${BuildConfig.VERSION_NAME} installed ✓", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    val batteryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        batteryOk = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-    }
-
-    fun requestUnrestrictedBattery() {
-        val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-            data = Uri.parse("package:${context.packageName}")
-        }
-        runCatching { batteryLauncher.launch(direct) }.onFailure {
-            runCatching {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", context.packageName, null)
-                })
-            }
         }
     }
 
@@ -129,7 +112,7 @@ fun SubRemoverScreen() {
                     Text(if (ready) "Update download ho chuka hai! Install Now par tap karein." else "Naya update aa gaya hai! 1 click me download aur install karein.")
                     if (isUpdating) {
                         LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text("Downloading... $updatePct%")
+                        Text("Downloading... $updatePct% ($cacheText)")
                     }
                     if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
@@ -196,6 +179,7 @@ fun SubRemoverScreen() {
                     }
                 ) { Text("🗑️ $cacheText", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)) }
                 Text("SubRemover", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
             }
             Surface(
                 shape = RoundedCornerShape(50),
@@ -305,17 +289,12 @@ fun SubRemoverScreen() {
             }
         }
 
-        TextButton(
-            onClick = { requestUnrestrictedBattery() },
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        ) {
-            Text(
-                if (batteryOk) "v${BuildConfig.VERSION_NAME} • Background Boost ON ✓"
-                else "⚡ Tap: Background Speed Boost ON karein",
-                fontSize = 12.sp,
-                color = if (batteryOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
-        }
+        Text(
+            "Version ${BuildConfig.VERSION_NAME} • Fast HD Subtitle Remover",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp, bottom = 8.dp)
+        )
     }
 }
 
