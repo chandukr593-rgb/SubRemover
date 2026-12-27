@@ -335,20 +335,20 @@ object SubtitleDetector {
             val rowOff = y * w
             var x = sx1
             while (x < sx2) {
-                if ((px[rowOff + x] and 0xFF) >= 212) {
+                if ((px[rowOff + x] and 0xFF) >= 220) {
                     var hasL = false; var hasR = false
                     val xl0 = max(0, x - rad); val xr1 = min(w - 1, x + rad)
-                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 42) { hasL = true; break } }
+                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 36) { hasL = true; break } }
                     if (hasL) {
-                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 42) { hasR = true; break } }
+                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 36) { hasR = true; break } }
                     }
                     var ok = hasL && hasR
                     if (!ok) {
                         var hasU = false; var hasD = false
                         val yu0 = max(0, y - rad); val yd1 = min(h - 1, y + rad)
-                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 42) { hasU = true; break } }
+                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 36) { hasU = true; break } }
                         if (hasU) {
-                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 42) { hasD = true; break } }
+                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 36) { hasD = true; break } }
                         }
                         ok = hasU && hasD
                     }
@@ -370,8 +370,8 @@ object SubtitleDetector {
         val visited = BooleanArray(gridSize)
         val q = IntArray(gridSize)
         val minHits = if (strideX == 1) max(10, (24 * w) / 1080) else max(8, (18 * w) / 1080)
-        val maxSpanY = ((0.095f / hRatio) * h).toInt().coerceAtLeast(12)
-        val padX = 0.044f; val padY = 0.014f
+        val maxSpanY = ((0.082f / hRatio) * h).toInt().coerceAtLeast(10)
+        val padX = 0.044f; val padY = 0.010f
         val out = mutableListOf<FloatArray>()
 
         for (start in 0 until gridSize) {
@@ -406,7 +406,7 @@ object SubtitleDetector {
                 val ln = minX.toFloat() / w; val rn = maxX.toFloat() / w
                 val bh = ((maxY - minY).toFloat() / h) * hRatio
                 val bw = rn - ln
-                if (bh in 0.015f..0.095f && bw in 0.015f..0.88f && bw >= bh * 0.35f &&
+                if (bh in 0.015f..0.082f && bw in 0.015f..0.82f && bw >= bh * 0.35f &&
                     (scanArea == ScanArea.FULL_SCREEN || (ln < 0.72f && rn > 0.28f))) {
                     if (isTextLikeCluster(px, w, h, minX, maxX, minY, maxY, bw)) {
                         val l = (ln - padX).coerceIn(0f, 1f); val r = (rn + padX).coerceIn(0f, 1f)
@@ -441,19 +441,19 @@ object SubtitleDetector {
                 totalSamples++
                 if (lum > maxLum) maxLum = lum
                 if (lum < minLum) minLum = lum
-                if (lum >= 215) brightCnt++
-                if (lum <= 42) darkCnt++
-                if (!inBright && lum >= 200) { inBright = true; cross++ }
-                else if (inBright && lum <= 85) { inBright = false; cross++ }
+                if (lum >= 220) brightCnt++
+                if (lum <= 36) darkCnt++
+                if (!inBright && lum >= 205) { inBright = true; cross++ }
+                else if (inBright && lum <= 80) { inBright = false; cross++ }
                 if (x + stepD <= x1) {
                     val lum2 = px[rowOff + x + stepD] and 0xFF
-                    if ((lum >= 215 && lum2 <= 45) || (lum <= 45 && lum2 >= 215)) sharpEdges++
+                    if ((lum >= 220 && lum2 <= 38) || (lum <= 38 && lum2 >= 220)) sharpEdges++
                 }
             }
             if (cross >= minCross) goodRows++
         }
 
-        if (maxLum < 224 || minLum > 42 || darkCnt < 4 || totalSamples <= 0) return false
+        if (maxLum < 232 || minLum > 34 || darkCnt < 4 || totalSamples <= 0) return false
         val brightFrac = brightCnt.toFloat() / totalSamples
         if (brightFrac < 0.04f) return false
         return goodRows >= 2 && sharpEdges >= 4
@@ -474,7 +474,7 @@ object SubtitleDetector {
 
     private fun extractMlRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.044f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.044f; val padY = 0.010f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -482,7 +482,7 @@ object SubtitleDetector {
                 if (alpha < 1 || txt.startsWith("@") || txt.startsWith("#")) continue
                 val b = line.boundingBox ?: continue
                 val bh = (b.height().toFloat() / h) * hRatio
-                if (bh > 0.11f || bh < 0.008f) continue
+                if (bh > 0.095f || bh < 0.008f) continue
                 if (alpha == 1 && (txt !in listOf("A", "I", "a") || bh < 0.022f)) continue
                 if (!hasCleanContrast(bmp, b)) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
@@ -509,8 +509,8 @@ object SubtitleDetector {
                     val hOv = min(prev[2], curr[2]) - max(prev[0], curr[0])
                     val minW = min(prev[2] - prev[0], curr[2] - curr[0]).coerceAtLeast(0.001f)
                     val unionH = max(prev[3], curr[3]) - min(prev[1], curr[1])
-                    val sameWordOverlap = (vOv / minH > 0.35f) && (hOv / minW > 0.25f) && (unionH <= 0.18f)
-                    val sideBySideLine = (vOv / minH > 0.45f) && (unionH <= 0.13f) && (max(prev[0], curr[0]) <= min(prev[2], curr[2]) + 0.12f)
+                    val sameWordOverlap = (vOv / minH > 0.60f) && (hOv / minW > 0.25f) && (unionH <= 0.115f)
+                    val sideBySideLine = (vOv / minH > 0.65f) && (unionH <= 0.105f) && (max(prev[0], curr[0]) <= min(prev[2], curr[2]) + 0.12f)
                     if (sameWordOverlap || sideBySideLine) {
                         prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                         prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
@@ -543,7 +543,7 @@ object SubtitleDetector {
                         val minH = min(bh, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(bw, (o.right - o.left).coerceAtLeast(0.001f))
                         val unionH = max(t, o.top) - min(b, o.bottom)
-                        if (unionH <= 0.15f && (min(t, o.top) - max(b, o.bottom)) / minH > 0.50f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
+                        if (unionH <= 0.105f && (min(t, o.top) - max(b, o.bottom)) / minH > 0.65f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
