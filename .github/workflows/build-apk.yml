@@ -26,8 +26,20 @@ jobs:
           if [ ! -f .keystore/debug.keystore ]; then
             keytool -genkey -v -keystore .keystore/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=SubRemover,O=Android,C=US"
           fi
+      - name: Compute Version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LATEST=$(gh release list --limit 20 --json tagName -q '.[].tagName' 2>/dev/null | grep -E '^v2\.[0-9]+$' | sed 's/^v2\.//' | sort -nr | head -n 1 || true)
+          if [ -z "$LATEST" ]; then
+            MINOR=0
+          else
+            MINOR=$((LATEST + 1))
+          fi
+          echo "VER_NAME=2.${MINOR}" >> "$GITHUB_ENV"
+          echo "VER_CODE=$((20000 + MINOR))" >> "$GITHUB_ENV"
       - name: Build APK
-        run: gradle assembleDebug --no-daemon -PappVersionCode=${{ github.run_number }} -PappVersionName=1.0.${{ github.run_number }}
+        run: gradle assembleDebug --no-daemon -PappVersionCode=${{ env.VER_CODE }} -PappVersionName=${{ env.VER_NAME }}
       - uses: actions/upload-artifact@v4
         with:
           name: SubRemover-APK
@@ -35,4 +47,4 @@ jobs:
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v1.0.${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk#SubRemover.apk --title "SubRemover v1.0.${{ github.run_number }}" --notes "Auto-built APK"
+        run: gh release create "v${{ env.VER_NAME }}" app/build/outputs/apk/debug/app-debug.apk#SubRemover.apk --title "SubRemover v${{ env.VER_NAME }}" --notes "Auto-built APK"
