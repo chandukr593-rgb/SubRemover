@@ -307,10 +307,9 @@ class VideoProcessService : Service() {
         }
 
         fun getCacheSizeText(ctx: Context): String {
-            var total = 0L
-            File(ctx.applicationInfo.dataDir).listFiles()?.forEach { f ->
-                if (f.name != "lib" && f.name != "oat") total += dirSizeAppOnly(f)
-            }
+            var total = dirSizeAppOnly(ctx.cacheDir) +
+                dirSizeAppOnly(ctx.codeCacheDir) +
+                dirSizeAppOnly(File(ctx.filesDir, "thumbs"))
             ctx.externalCacheDir?.let { total += dirSizeAppOnly(it) }
             val mb10 = (total * 10L) / (1000L * 1000L)
             return when {
@@ -330,7 +329,8 @@ class VideoProcessService : Service() {
             ctx.externalCacheDir?.listFiles()?.forEach { f -> bytes += dirSize(f); f.deleteRecursively() }
             ctx.cacheDir.listFiles()?.forEach { f ->
                 val keepVideo = _running.value && f.name.startsWith("subremoved_")
-                if (!keepVideo) { bytes += dirSize(f); f.deleteRecursively() }
+                val keepUpd = f.name.startsWith("SubRemover-") && (f.name.endsWith(".apk") || f.name.endsWith(".apk.part"))
+                if (!keepVideo && !keepUpd) { bytes += dirSize(f); f.deleteRecursively() }
             }
             val mb10 = (bytes * 10L) / (1000L * 1000L)
             return when {
