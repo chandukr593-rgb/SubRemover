@@ -18,6 +18,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.*
 import java.io.*
+import java.text.SimpleDateFormat
 import java.util.*
 
 data class QueueVideoItem(
@@ -27,7 +28,7 @@ data class QueueVideoItem(
 
 data class HistoryItem(
     val id: String, val thumbPath: String, val durationText: String,
-    val status: String, val isSuccess: Boolean
+    val status: String, val isSuccess: Boolean, val timeText: String = ""
 )
 
 class VideoProcessService : Service() {
@@ -96,6 +97,7 @@ class VideoProcessService : Service() {
                 val job = scope.launch { processOne(next.id, next.uri, lang, area, seamless, channel) }
                 activeItemJob = job; job.join()
                 if (_queue.value.any { it.id == next.id && it.isDone }) completedCount++
+                _queue.value = _queue.value.filterNot { it.id == next.id }
                 activeItemId = null
             }
             if (completedCount > 0) showDoneNotif("SubRemover • Task Complete!", "Aapke $completedCount video(s) complete ho gaye! Gallery me save ho gaya.")
@@ -148,8 +150,9 @@ class VideoProcessService : Service() {
                 f.absolutePath
             } else ""
         }
-        val item = HistoryItem(id, thumbPath, durStr, status, ok)
-        val updated = (listOf(item) + _history.value).take(30)
+        val nowStr = SimpleDateFormat("hh:mm a • d MMM", Locale.getDefault()).format(Date())
+        val item = HistoryItem(id, thumbPath, durStr, status, ok, nowStr)
+        val updated = listOf(item) + _history.value
         _history.value = updated; saveHistoryList(applicationContext, updated)
     }
 
@@ -270,14 +273,14 @@ class VideoProcessService : Service() {
             val raw = ctx.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE).getString("history_json", null) ?: return
             runCatching {
                 val arr = JSONArray(raw); val list = mutableListOf<HistoryItem>()
-                for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); list.add(HistoryItem(o.getString("id"), o.optString("thumb", ""), o.getString("dur"), o.getString("status"), o.getBoolean("ok"))) }
+                for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); list.add(HistoryItem(o.getString("id"), o.optString("thumb", ""), o.getString("dur"), o.getString("status"), o.getBoolean("ok"), o.optString("time", ""))) }
                 _history.value = list
             }
         }
 
         private fun saveHistoryList(ctx: Context, list: List<HistoryItem>) {
             val arr = JSONArray()
-            list.forEach { arr.put(JSONObject().apply { put("id", it.id); put("thumb", it.thumbPath); put("dur", it.durationText); put("status", it.status); put("ok", it.isSuccess) }) }
+            list.forEach { arr.put(JSONObject().apply { put("id", it.id); put("thumb", it.thumbPath); put("dur", it.durationText); put("status", it.status); put("ok", it.isSuccess); put("time", it.timeText) }) }
             ctx.getSharedPreferences("subremover_prefs", Context.MODE_PRIVATE).edit().putString("history_json", arr.toString()).apply()
         }
 
