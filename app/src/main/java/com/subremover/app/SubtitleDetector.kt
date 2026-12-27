@@ -2,6 +2,7 @@ package com.subremover.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.media.Image
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -185,7 +186,7 @@ object SubtitleDetector {
                                                 val rec = recPool.receive()
                                                 try {
                                                     val text = rec.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                                                    extractMlRects(text, outW, outH, topRatio)
+                                                    extractMlRects(text, bmp, topRatio)
                                                 } finally { bmp.recycle(); recPool.send(rec); sem.release() }
                                             }
                                             lastMlDef = mlDef
@@ -228,7 +229,13 @@ object SubtitleDetector {
     private fun toBoxes(rects: List<FloatArray>, scanArea: ScanArea): List<GlBox> {
         if (rects.isEmpty()) return emptyList()
         return mergeRects(rects)
-            .filter { scanArea == ScanArea.FULL_SCREEN || (it[0] < 0.68f && it[2] > 0.32f) }
+            .filter {
+                if (scanArea == ScanArea.FULL_SCREEN) true
+                else {
+                    val cx = (it[0] + it[2]) * 0.5f
+                    cx in 0.34f..0.66f && it[0] < 0.62f && it[2] > 0.38f
+                }
+            }
             .take(MAX_BOXES)
             .map { GlBox(it[0], (1f - it[3]).coerceIn(0f, 1f), it[2], (1f - it[1]).coerceIn(0f, 1f)) }
     }
@@ -259,7 +266,7 @@ object SubtitleDetector {
                     }
                     val outRects = findOutlinedRects(px, cw, ch, topRatio, scanArea)
                     val text = rec.process(InputImage.fromBitmap(crop, 0)).awaitResult()
-                    val mlRects = extractMlRects(text, cw, ch, topRatio)
+                    val mlRects = extractMlRects(text, crop, topRatio)
                     crop.recycle()
                     toBoxes(mlRects + outRects, scanArea)
                 } else emptyList()
@@ -311,7 +318,7 @@ object SubtitleDetector {
     private fun findOutlinedRects(px: IntArray, w: Int, h: Int, topRatio: Float, scanArea: ScanArea): List<FloatArray> {
         if (w < 32 || h < 32) return emptyList()
         val hRatio = 1f - topRatio
-        val rad = (w * 0.018f).toInt().coerceIn(5, 16)
+        val rad = (w * 0.015f).toInt().coerceIn(4, 14)
         val strideX = if (w > 700) 2 else 1
         val cols = 48; val rows = 24; val gridSize = rows * cols
         val gridCnt = IntArray(gridSize)
@@ -320,11 +327,11 @@ object SubtitleDetector {
         val gridMinY = IntArray(gridSize) { h }
         val gridMaxY = IntArray(gridSize) { -1 }
 
-        val minNormY = if (scanArea == ScanArea.BOTTOM_HALF) 0.56f else 0.06f
+        val minNormY = if (scanArea == ScanArea.BOTTOM_HALF) 0.63f else 0.06f
         val sy1 = (((minNormY - topRatio) / hRatio) * h).toInt().coerceIn(0, h - 1)
         val sy2 = (((0.95f - topRatio) / hRatio) * h).toInt().coerceIn(sy1 + 1, h)
-        val sx1 = (w * 0.08f).toInt().coerceIn(0, w - 1)
-        val sx2 = (w * 0.92f).toInt().coerceIn(sx1 + 1, w)
+        val sx1 = (w * 0.10f).toInt().coerceIn(0, w - 1)
+        val sx2 = (w * 0.90f).toInt().coerceIn(sx1 + 1, w)
 
         var y = sy1
         while (y < sy2) {
@@ -332,20 +339,20 @@ object SubtitleDetector {
             val rowOff = y * w
             var x = sx1
             while (x < sx2) {
-                if ((px[rowOff + x] and 0xFF) >= 205) {
+                if ((px[rowOff + x] and 0xFF) >= 218) {
                     var hasL = false; var hasR = false
                     val xl0 = max(0, x - rad); val xr1 = min(w - 1, x + rad)
-                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 45) { hasL = true; break } }
+                    for (tx in (x - 1) downTo xl0) { if ((px[rowOff + tx] and 0xFF) <= 38) { hasL = true; break } }
                     if (hasL) {
-                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 45) { hasR = true; break } }
+                        for (tx in (x + 1)..xr1) { if ((px[rowOff + tx] and 0xFF) <= 38) { hasR = true; break } }
                     }
                     var ok = hasL && hasR
                     if (!ok) {
                         var hasU = false; var hasD = false
                         val yu0 = max(0, y - rad); val yd1 = min(h - 1, y + rad)
-                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 45) { hasU = true; break } }
+                        for (ty in (y - 1) downTo yu0) { if ((px[ty * w + x] and 0xFF) <= 38) { hasU = true; break } }
                         if (hasU) {
-                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 45) { hasD = true; break } }
+                            for (ty in (y + 1)..yd1) { if ((px[ty * w + x] and 0xFF) <= 38) { hasD = true; break } }
                         }
                         ok = hasU && hasD
                     }
@@ -403,7 +410,9 @@ object SubtitleDetector {
                 val ln = minX.toFloat() / w; val rn = maxX.toFloat() / w
                 val bh = ((maxY - minY).toFloat() / h) * hRatio
                 val bw = rn - ln
-                if (bh in 0.016f..0.095f && bw in 0.015f..0.88f && bw >= bh * 0.35f) {
+                val cx = (ln + rn) * 0.5f
+                if (bh in 0.016f..0.095f && bw in 0.015f..0.86f && bw >= bh * 0.35f &&
+                    (scanArea == ScanArea.FULL_SCREEN || (cx in 0.36f..0.64f && ln < 0.56f && rn > 0.44f))) {
                     if (isTextLikeCluster(px, w, h, minX, maxX, minY, maxY, bw)) {
                         val l = (ln - padX).coerceIn(0f, 1f); val r = (rn + padX).coerceIn(0f, 1f)
                         val t = (topRatio + (minY.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
@@ -421,9 +430,11 @@ object SubtitleDetector {
     ): Boolean {
         val x0 = max(0, minX - 4); val x1 = min(w - 1, maxX + 4)
         val ch = max(1, maxY - minY)
+        val stepD = max(2, (w * 3) / 540)
         var maxLum = 0; var minLum = 255
         var brightCnt = 0; var darkCnt = 0; var totalSamples = 0
-        var maxCross = 0
+        var goodRows = 0; var sharpEdges = 0
+        val minCross = if (bw >= 0.06f) 4 else 2
 
         for (stepIdx in 0..4) {
             val sy = (minY + (ch * (20 + stepIdx * 15)) / 100).coerceIn(0, h - 1)
@@ -435,23 +446,39 @@ object SubtitleDetector {
                 totalSamples++
                 if (lum > maxLum) maxLum = lum
                 if (lum < minLum) minLum = lum
-                if (lum >= 210) brightCnt++
-                if (lum <= 45) darkCnt++
-                if (!inBright && lum >= 195) { inBright = true; cross++ }
-                else if (inBright && lum <= 95) { inBright = false; cross++ }
+                if (lum >= 220) brightCnt++
+                if (lum <= 38) darkCnt++
+                if (!inBright && lum >= 205) { inBright = true; cross++ }
+                else if (inBright && lum <= 80) { inBright = false; cross++ }
+                if (x + stepD <= x1) {
+                    val lum2 = px[rowOff + x + stepD] and 0xFF
+                    if ((lum >= 220 && lum2 <= 42) || (lum <= 42 && lum2 >= 220)) sharpEdges++
+                }
             }
-            if (cross > maxCross) maxCross = cross
+            if (cross >= minCross) goodRows++
         }
 
-        if (maxLum < 220 || minLum > 45 || darkCnt < 4 || totalSamples <= 0) return false
+        if (maxLum < 228 || minLum > 38 || darkCnt < 4 || totalSamples <= 0) return false
         val brightFrac = brightCnt.toFloat() / totalSamples
-        if (brightFrac !in 0.06f..0.62f) return false
-        val minCross = if (bw >= 0.06f) 4 else 2
-        return maxCross >= minCross
+        if (brightFrac !in 0.06f..0.60f) return false
+        return goodRows >= 3 && sharpEdges >= 4
     }
 
-    private fun extractMlRects(text: Text, w: Int, h: Int, topRatio: Float): List<FloatArray> {
-        if (w <= 0 || h <= 0) return emptyList()
+    private fun hasCleanContrast(bmp: Bitmap, b: Rect): Boolean {
+        val l = b.left.coerceIn(0, bmp.width - 1); val r = b.right.coerceIn(l + 1, bmp.width)
+        val t = b.top.coerceIn(0, bmp.height - 1); val bt = b.bottom.coerceIn(t + 1, bmp.height)
+        val sx = max(1, (r - l) / 20); val sy = max(1, (bt - t) / 10)
+        var minL = 255; var maxL = 0; var y = t
+        while (y < bt) {
+            var x = l
+            while (x < r) { val p = bmp.getPixel(x, y) and 0xFF; if (p < minL) minL = p; if (p > maxL) maxL = p; x += sx }
+            y += sy
+        }
+        return maxL >= 185 && (maxL - minL) >= 95
+    }
+
+    private fun extractMlRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
+        val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
         val padX = 0.044f; val padY = 0.015f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
@@ -461,6 +488,8 @@ object SubtitleDetector {
                 val b = line.boundingBox ?: continue
                 val bh = (b.height().toFloat() / h) * hRatio
                 if (bh > 0.11f || bh < 0.008f) continue
+                if (alpha == 1 && (txt !in listOf("A", "I", "a") || bh < 0.022f)) continue
+                if (!hasCleanContrast(bmp, b)) continue
                 val l = (b.left.toFloat() / w - padX).coerceIn(0f, 1f); val r = (b.right.toFloat() / w + padX).coerceIn(0f, 1f)
                 val t = (topRatio + (b.top.toFloat() / h) * hRatio - padY).coerceIn(0f, 1f)
                 val bt = (topRatio + (b.bottom.toFloat() / h) * hRatio + padY).coerceIn(0f, 1f)
