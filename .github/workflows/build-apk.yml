@@ -4,6 +4,10 @@ on: [push, workflow_dispatch]
 permissions:
   contents: write
 
+concurrency:
+  group: subremover-build
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,12 +34,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST=$(gh release list --limit 20 --json tagName -q '.[].tagName' 2>/dev/null | grep -E '^v2\.[0-9]+$' | sed 's/^v2\.//' | sort -nr | head -n 1 || true)
+          LATEST=$(gh release list --limit 100 --json tagName -q '.[].tagName' 2>/dev/null | grep -E '^v2\.[0-9]+$' | sed 's/^v2\.//' | sort -nr | head -n 1 || true)
           if [ -z "$LATEST" ]; then
             MINOR=0
           else
             MINOR=$((LATEST + 1))
           fi
+          while gh release view "v2.${MINOR}" >/dev/null 2>&1 || git ls-remote --tags origin "refs/tags/v2.${MINOR}" | grep -q .; do
+            MINOR=$((MINOR + 1))
+          done
           echo "VER_NAME=2.${MINOR}" >> "$GITHUB_ENV"
           echo "VER_CODE=$((20000 + MINOR))" >> "$GITHUB_ENV"
       - name: Build APK
