@@ -43,6 +43,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun formatDownloadSize(bytes: Long): String {
+    if (bytes <= 0L) return "0 KB"
+    val mb10 = (bytes * 10L) / (1000L * 1000L)
+    return if (mb10 > 0L) "${mb10 / 10}.${mb10 % 10} MB" else "${bytes / 1000L} KB"
+}
+
 @Composable
 fun SubRemoverScreen() {
     val context = LocalContext.current
@@ -52,6 +58,7 @@ fun SubRemoverScreen() {
     val queue by VideoProcessService.queue.collectAsState()
     val isRunning by VideoProcessService.running.collectAsState()
     val history by VideoProcessService.history.collectAsState()
+    val dlState by AppUpdater.downloadState.collectAsState()
 
     var channelName by remember { mutableStateOf(prefs.getString("channel_name", "") ?: "") }
     var showWatermark by remember { mutableStateOf(prefs.getBoolean("show_watermark", true)) }
@@ -75,7 +82,7 @@ fun SubRemoverScreen() {
         VideoProcessService.loadHistory(context)
         updateInfo = AppUpdater.checkForUpdate()
     }
-    LaunchedEffect(isRunning, isUpdating, queue.size, history.size) {
+    LaunchedEffect(isRunning, queue.size, history.size) {
         while (isActive) {
             cacheText = withContext(Dispatchers.IO) { VideoProcessService.getCacheSizeText(context) }
             delay(if (isRunning) 400L else 1500L)
@@ -108,7 +115,12 @@ fun SubRemoverScreen() {
                     Text(if (ready) "Update download ho chuka hai! App chalane ke liye Install Now par tap karein." else "Naya update aa gaya hai! App chalane ke liye pehle update karna zaroori hai.")
                     if (isUpdating) {
                         LinearProgressIndicator(progress = { updatePct / 100f }, modifier = Modifier.fillMaxWidth())
-                        Text("Downloading... $updatePct%")
+                        val sizePart = when {
+                            dlState.totalBytes > 0L -> " (${formatDownloadSize(dlState.downloadedBytes)} / ${formatDownloadSize(dlState.totalBytes)})"
+                            dlState.downloadedBytes > 0L -> " (${formatDownloadSize(dlState.downloadedBytes)})"
+                            else -> ""
+                        }
+                        Text("Downloading... $updatePct%$sizePart")
                     }
                     if (updateErr != null) Text(updateErr!!, color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
                 }
