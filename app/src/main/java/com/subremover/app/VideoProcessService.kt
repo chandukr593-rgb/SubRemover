@@ -284,9 +284,17 @@ class VideoProcessService : Service() {
         private fun dirSize(f: File): Long { if (!f.exists()) return 0L; if (!f.isDirectory) return f.length(); var t = 0L; f.listFiles()?.forEach { t += dirSize(it) }; return t }
 
         fun getCacheSizeText(ctx: Context): String {
-            val total = dirSize(ctx.cacheDir) + dirSize(ctx.codeCacheDir) + dirSize(File(ctx.filesDir, "thumbs"))
-            val mb10 = (total * 10L) / (1024L * 1024L)
-            return if (mb10 > 0L) "${mb10 / 10}.${mb10 % 10} MB" else "0 MB"
+            var total = 0L
+            File(ctx.applicationInfo.dataDir).listFiles()?.forEach { f ->
+                if (f.name != "lib" && f.name != "oat") total += dirSize(f)
+            }
+            ctx.externalCacheDir?.let { total += dirSize(it) }
+            val mb10 = (total * 10L) / (1000L * 1000L)
+            return when {
+                mb10 > 0L -> "${mb10 / 10}.${mb10 % 10} MB"
+                total >= 1000L -> "${total / 1000L} KB"
+                else -> "0 KB"
+            }
         }
 
         fun clearDoneAndCache(ctx: Context): String {
@@ -296,12 +304,17 @@ class VideoProcessService : Service() {
             var bytes = 0L
             File(ctx.filesDir, "thumbs").let { if (it.exists()) { bytes += dirSize(it); it.deleteRecursively() } }
             ctx.codeCacheDir.listFiles()?.forEach { f -> bytes += dirSize(f); f.deleteRecursively() }
+            ctx.externalCacheDir?.listFiles()?.forEach { f -> bytes += dirSize(f); f.deleteRecursively() }
             ctx.cacheDir.listFiles()?.forEach { f ->
                 val keepVideo = _running.value && f.name.startsWith("subremoved_")
                 if (!keepVideo) { bytes += dirSize(f); f.deleteRecursively() }
             }
-            val mb10 = (bytes * 10L) / (1024L * 1024L)
-            return if (mb10 > 0L) "Cleared ${mb10 / 10}.${mb10 % 10} MB ✓" else "All Clear ✓"
+            val mb10 = (bytes * 10L) / (1000L * 1000L)
+            return when {
+                mb10 > 0L -> "Cleared ${mb10 / 10}.${mb10 % 10} MB ✓"
+                bytes >= 1000L -> "Cleared ${bytes / 1000L} KB ✓"
+                else -> "All Clear ✓"
+            }
         }
     }
 }
