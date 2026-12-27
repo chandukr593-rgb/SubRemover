@@ -371,7 +371,7 @@ object SubtitleDetector {
         val q = IntArray(gridSize)
         val minHits = if (strideX == 1) max(10, (24 * w) / 1080) else max(8, (18 * w) / 1080)
         val maxSpanY = ((0.095f / hRatio) * h).toInt().coerceAtLeast(12)
-        val padX = 0.048f; val padY = 0.016f
+        val padX = 0.044f; val padY = 0.014f
         val out = mutableListOf<FloatArray>()
 
         for (start in 0 until gridSize) {
@@ -474,7 +474,7 @@ object SubtitleDetector {
 
     private fun extractMlRects(text: Text, bmp: Bitmap, topRatio: Float): List<FloatArray> {
         val w = bmp.width; val h = bmp.height; if (w <= 0 || h <= 0) return emptyList()
-        val padX = 0.048f; val padY = 0.016f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
+        val padX = 0.044f; val padY = 0.014f; val hRatio = 1f - topRatio; val rects = mutableListOf<FloatArray>()
         for (block in text.textBlocks) {
             for (line in block.lines) {
                 val txt = line.text.trim()
@@ -506,9 +506,12 @@ object SubtitleDetector {
                 for (prev in next) {
                     val vOv = min(prev[3], curr[3]) - max(prev[1], curr[1])
                     val minH = min(prev[3] - prev[1], curr[3] - curr[1]).coerceAtLeast(0.001f)
+                    val hOv = min(prev[2], curr[2]) - max(prev[0], curr[0])
+                    val minW = min(prev[2] - prev[0], curr[2] - curr[0]).coerceAtLeast(0.001f)
                     val unionH = max(prev[3], curr[3]) - min(prev[1], curr[1])
-                    val hClose = max(prev[0], curr[0]) <= min(prev[2], curr[2]) + 0.12f
-                    if (vOv / minH > 0.45f && unionH <= 0.11f && hClose) {
+                    val sameWordOverlap = (vOv / minH > 0.35f) && (hOv / minW > 0.25f) && (unionH <= 0.18f)
+                    val sideBySideLine = (vOv / minH > 0.45f) && (unionH <= 0.13f) && (max(prev[0], curr[0]) <= min(prev[2], curr[2]) + 0.12f)
+                    if (sameWordOverlap || sideBySideLine) {
                         prev[0] = min(prev[0], curr[0]); prev[1] = min(prev[1], curr[1])
                         prev[2] = max(prev[2], curr[2]); prev[3] = max(prev[3], curr[3])
                         merged = true; changed = true; break
@@ -540,7 +543,7 @@ object SubtitleDetector {
                         val minH = min(bh, (o.top - o.bottom).coerceAtLeast(0.001f))
                         val minW = min(bw, (o.right - o.left).coerceAtLeast(0.001f))
                         val unionH = max(t, o.top) - min(b, o.bottom)
-                        if (unionH <= 0.11f && (min(t, o.top) - max(b, o.bottom)) / minH > 0.55f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
+                        if (unionH <= 0.15f && (min(t, o.top) - max(b, o.bottom)) / minH > 0.50f && (min(r, o.right) - max(l, o.left)) / minW > 0.25f) {
                             l = min(l, o.left); b = min(b, o.bottom); r = max(r, o.right); t = max(t, o.top)
                         }
                     }
